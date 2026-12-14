@@ -134,92 +134,30 @@ class RKSceneTraversal():
         sNodeList  = []
         mNodeList   = []
 
-        #compNode = self.instantiateNodeFromString(nType)
         compNode = instantiateNodeFromString(nType)[0]
-        pastMeta = False
-        nDict = vars(node)
-
-        for key, value in nDict.items():
-            if key == "rkWeightsData":
-                print("Debug: " + node.DEF + ", " + key)
-                
-            #if nType == "field":
-            #    print("Debug2: " + key)
-                
-            keyp = key.split('_')
-            if len(keyp) < 4:
+        for declaration in type(node).FIELD_DECLARATIONS():
+            field_name = declaration[0]
+            if field_name in ('IS', '_parentNode', '_containerField'):
                 continue
-            if   keyp[1] == "X3DNode":
-                if   keyp[3] == "DEF" and node.DEF != "":
-                    sFieldsList.append("DEF")
-                    
-                elif keyp[3] == "USE" and node.USE:
-                    sFieldsList.append("USE")
-                    
-                elif keyp[3] == "metadata": #and pastMeta == False:
-                    pastMeta = True
-                    
-            elif keyp[1] == "ROUTE":
-                if   keyp[3] == "fromField" and value != "":
-                    sFieldsList.append("fromField")
-                    
-                elif keyp[3] == "toField"   and value != "":
-                    sFieldsList.append("toField")
-                
-                elif keyp[3] == "fromNode"  and value != "":
-                    sFieldsList.append("fromNode")
-                
-                elif keyp[3] == "toNode"    and value != "":
-                    sFieldsList.append("toNode")
-            
-            #elif keyp[1] == "field":
-            #    if   keyp[3] == "name" and value != "":
-            #        sFieldsList.append("name")
-            #        
-            #    elif keyp[3] == "type" and value != "":
-            #        sFieldsList.append("type")
-            #        
-            #    elif keyp[3] == "accessType" and value != "":
-            #        sFieldsList.append("accessType")
-            #        
-            #    elif keyp[3] == "value" and value != "":
-            #        sFieldsList.append("value")
-            #        
-            #    elif keyp[3] == "children" and value != None:
-            #        mNodeList.append("children")
-                    
-            if pastMeta == False:# and keyp[3] == nType:
+            try:
+                field_type = declaration[2]()
+                value = getattr(node, field_name)
+                default_value = getattr(compNode, field_name)
+            except (AttributeError, TypeError, ValueError):
                 continue
-                
-            #if keyp[3] == "metadata":
-            #    print(compNode)
-                
-            # For some reason the '_Normal__vector' attribute doesn't show up as an instance of a list, eventhough it should.
-            # So I added a one-off check for the vector attribute.
-            if  isinstance(value, list): #or (keyp[1] == "Normal" and keyp[3] == "vector"):
-                if len(value) > 0 and getattr(compNode,keyp[3]) != value:
-                    if isinstance(value[0], (str, float, int, tuple, bool, type(None) ) ):
-                        if value[0] != None:
-                            mFieldsList.append(keyp[3])
-                            #print('M Field: ' + keyp[3])
-                    else:
-                        mNodeList.append(keyp[3])
 
-            else:
-                # This is a fix for lighting nodes that have the 'global_' field.
-                if keyp[3] == "global":
-                    keyp[3] = "global_"
-                if getattr(compNode,keyp[3]) != value:
-                    if isinstance(value, (str, float, int, tuple, bool, type(None) ) ):
-                        #if value != None:
-                        sFieldsList.append(keyp[3])
-                        #print('S Field: ' + keyp[3])
-                    else:
-                        #if getattr(compNode,keyp[3]) != value:
-                        if keyp[3] != 'IS':
-                            sNodeList.append(keyp[3])
-
-        compNode = None
+            if field_type == 'MFNode':
+                if value:
+                    mNodeList.append(field_name)
+            elif field_type == 'SFNode':
+                if value is not None and value != default_value:
+                    sNodeList.append(field_name)
+            elif value != default_value:
+                if field_type.startswith('MF') or isinstance(value, list):
+                    if value:
+                        mFieldsList.append(field_name)
+                else:
+                    sFieldsList.append(field_name)
 
         # sourceCode is Python-only; exclude from normal field serialization
         if type(node).__name__ == 'Script':

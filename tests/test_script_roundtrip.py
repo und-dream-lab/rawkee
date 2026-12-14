@@ -1,4 +1,5 @@
 import json
+import inspect
 import os
 import sys
 import tempfile
@@ -28,6 +29,8 @@ from rawkee.io.RKx3d import (
     isValidMFQuaternion,
     isValidSFQuaternion,
 )
+import x3d
+from rawkee.io import RKx3d
 
 
 class ScriptRoundTripTests(unittest.TestCase):
@@ -107,7 +110,45 @@ class ScriptRoundTripTests(unittest.TestCase):
         self.assertFalse(isValidMFQuaternion("bad"))
         self.assertFalse(isValidMFQuaternion([(0, 0, 1)]))
         self.assertTrue(isValidMFQuaternion([]))
-        self.assertEqual([(0.0, 0.0, 0.0, 1.0)], MFQuaternion(SFQuaternion()).value)
+        self.assertEqual(
+            [(0.0, 0.0, 0.0, 1.0)],
+            MFQuaternion([(0.0, 0.0, 0.0, 1.0)]).value,
+        )
+        with self.assertRaises(Exception):
+            RKx3d.GaussianSplats(orientations=[(0, 0, 1)])
+
+    def test_standard_nodes_come_from_pypi_x3d(self):
+        self.assertEqual("4.0.65.8", RKx3d.X3D_PACKAGE_VERSION)
+        self.assertIs(x3d.Script, RKx3d.Script)
+        for name in ("FontLibrary", "HAnimPose", "InlineGeometry", "RenderedTexture"):
+            node, _ = RKx3d.instantiateNodeFromString(name)
+            self.assertIsInstance(node, getattr(x3d, name))
+        for name in dir(x3d):
+            node_type = getattr(x3d, name)
+            if (not name.startswith("_") and inspect.isclass(node_type)
+                    and hasattr(node_type, "FIELD_DECLARATIONS")):
+                with self.subTest(node=name):
+                    node, _ = RKx3d.instantiateNodeFromString(name)
+                    self.assertIsInstance(node, node_type)
+
+    def test_extension_nodes_inherit_upstream_classes(self):
+        self.assertTrue(issubclass(RKx3d.CGEIndexedFaceSet, x3d.IndexedFaceSet))
+        self.assertTrue(issubclass(RKx3d.CGEIndexedTriangleSet, x3d.IndexedTriangleSet))
+        self.assertTrue(issubclass(RKx3d.PhysicalMaterialExt, x3d.PhysicalMaterial))
+        self.assertTrue(issubclass(RKx3d.CGESkin, RKx3d._X3DChildNode))
+        for name in (
+            "CGEIndexedFaceSet", "CGEIndexedTriangleSet", "CGESkin",
+            "PhysicalMaterialExt", "PhysicalMaterial_X3DOM",
+            "AnisotropyMaterialExtension", "ClearcoatMaterialExtension",
+            "DiffuseTransmissionMaterialExtension", "DispersionMaterialExtension",
+            "EmissiveStrengthMaterialExtension", "IORMaterialExtension",
+            "IridescenceMaterialExtension", "SheenMaterialExtension",
+            "SpecularMaterialExtension", "TransmissionMaterialExtension",
+            "VolumeMaterialExtension", "VolumeScatterMaterialExtension",
+        ):
+            with self.subTest(extension=name):
+                node, _ = RKx3d.instantiateNodeFromString(name)
+                self.assertIsInstance(node, getattr(RKx3d, name))
 
 
 if __name__ == "__main__":

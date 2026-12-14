@@ -1856,85 +1856,9 @@ class RKOrganizer():
 
 
     def getSkinTangentNode(self, x3dParent, skm, tangentName="humanoid"):
-        sto = []
-        tName = tangentName + "_Tangent"
-        tangent = self.trv.processBasicNodeAddition(x3dParent, "skinTangent", "Tangent", tName)
-        
-        if tangent:
-            for sm in skm:
-                offset = 0
-                uvSetName = ''
-                try:
-                    uvSetName = sm.getUVSetNames()[0]
-                except:
-                    pass
-                
-                tans = sm.getTangents( uvSet=uvSetName) # returns MFloatVectorArray
-                bins = sm.getBinormals(uvSet=uvSetName) # returns MFloatVectorArray
-                mIter = aom.MItMeshPolygon(aom.MDagPath.getAPathTo(sm.object()))
-                if self.rkIsTriangles == True:
-                    ttans = []
-                    tbins = []
-                    tnors = []
-                    
-                    tIter = aom.MItMeshFaceVertex(aom.MDagPath.getAPathTo(sm.object()))
-                    while not mIter.isDone():
-                        mptsa, mia = mIter.getTriangles()
-                        while tIter.faceId() < mIter.index():
-                            tIter.next()
-                        mia = self.getLocalVertexIds(mia, mIter, tIter)
-                        for i in len(mia):
-                            ti = mIter.tangentIndex(mia[i])
-                            ttans.append(tans[ti])
-                            tbins.append(bins[ti])
-                            tnors.append(mIter.getNormal(mia[i]))
-                        mIter.next()
-                    
-                    for i in len(ttans):
-                        t = ttans[i]
-                        b = tbins[i]
-                        n = tnors[i]
-                        
-                        handedness = (t ^ b) * n
-                        w = 1
-                        if handedness < 0:
-                            w -1
-                        tangent.vector.append(t.x, t.y, t.z, w)
-                        offset += 1
-                else:
-                    while not mIter.isDone():
-                        for i in range(mIter.polygonVertexCount()):
-                            tIdx = myMesh.getTangentId(mIter.index(), mIter.vertexIndex(i))
-                            t = aom.MFloatVector(tans[tIdx])
-                            b = aom.MFloatVector(bins[tIdx])
-                            n = aom.MFloatVector(mIter.getNormal(i))
-
-                            # Handedness is the sign of the triple product; '^' is cross product, '*' is dot product
-                            handedness = (t ^ b) * n
-                            
-                            w = 1
-                            if handedness < 0:
-                                w = -1
-                                
-                            tangent.vector.append((t.x, t.y, t.z, w))
-                            offset += 1
-                        mIter.next()
-
-                stoLen = len(sto)
-                if stolen > 0:
-                    offset = offset + sto[stoLen-1]
-                sto.append(offset)
-
-            # Need to shift the Tangent offset over, because index 0 should have a
-            # value of 0
-            tNum = len(sto)
-            last = 0
-            for nIdx in range(tNum):
-                tLast = sto[nIdx]
-                sto[nIdx] = last
-                last = tLast
-            
-        return sto, tName
+        # X3D 4.1 places Tangent on geometry nodes; HAnimHumanoid has no
+        # skinTangent field. processForTangentNode creates the per-mesh node.
+        return [0 for _ in skm], ""
 
 
     # TODO: calculate Tangents
@@ -6050,7 +5974,7 @@ class RKOrganizer():
         fCount = 0
 
         if sharedTangent != "":
-            tangent = self.trv.processBasicNodeAddition(x3dParent, cField, "Tangent", sharedNormal)
+            tangent = self.trv.processBasicNodeAddition(x3dParent, cField, "Tangent", sharedTangent)
         else:
             tangent = self.trv.processBasicNodeAddition(x3dParent, cField, "Tangent", tangentNodeName)
             if tangent:
