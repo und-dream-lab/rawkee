@@ -3,6 +3,11 @@
 
 This GitHub site supports the latest version of the RawKee X3D exporter plugin for Autodesk Maya and Blender. RawKee PE is compatible with all versions of Maya newer than Maya 2023 and Blender 4.2 on Windows, Linux, and macOS.
 
+RawKee uses the official PyPI `x3d` package for its standard X3D 4.1-draft
+node model. The Maya and Blender installers automatically install the
+pinned compatible version, `x3d==4.0.65.8`; RawKee-specific Castle Game
+Engine, X_ITE, and X3DOM nodes remain as extensions of that upstream model.
+
 ### RawKee Python Editon for Maya can now be installed with a script.
 - Simply clone the repo, and dragging the maya_rawkee_install.py file to your Maya viewport.
 - Let me know if it doesn't work for you.

@@ -189,48 +189,50 @@ def _ensure_python_modules():
     """
     import subprocess
 
-    # (import_name, pip_package_name)
+    # (import_name, pip requirement, required distribution version)
     modules = [
-        ("cv2",        "opencv-python"),
-        ("imageio.v3", "imageio"),
-        ("ffmpeg",     "ffmpeg-python"),
-        ("PIL",        "Pillow"),
-        ("scipy",      "scipy"),
+        ("cv2",        "opencv-python", None),
+        ("imageio.v3", "imageio",       None),
+        ("ffmpeg",     "ffmpeg-python", None),
+        ("PIL",        "Pillow",        None),
+        ("scipy",      "scipy",         None),
+        ("x3d",        "x3d==4.0.65.8", "4.0.65.8"),
     ]
 
     mayapy = _find_mayapy()
     if mayapy is None:
         print("RawKee: Could not locate mayapy — skipping module checks.")
-        return {import_name: "no_mayapy" for import_name, _ in modules}
+        return {import_name: "no_mayapy" for import_name, _, _ in modules}
 
     results = {}
-    for import_name, pip_package in modules:
-        # Check whether the module is already importable.
-        check = subprocess.run(
-            [mayapy, "-c", "import {}".format(import_name)],
-            capture_output=True,
-        )
+    for import_name, pip_requirement, required_version in modules:
+        check_code = "import {}".format(import_name)
+        if required_version:
+            check_code += (
+                "; import importlib.metadata as m"
+                "; assert m.version({!r}) == {!r}"
+            ).format(pip_requirement.split("==", 1)[0], required_version)
+        check = subprocess.run([mayapy, "-c", check_code], capture_output=True)
         if check.returncode == 0:
-            print("RawKee: module '{}' is already available in mayapy.".format(import_name))
+            print("RawKee: module '{}' is available in mayapy.".format(import_name))
             results[import_name] = "ok"
             continue
 
-        # Module is missing — attempt to install via pip.
-        print("RawKee: module '{}' not found — installing '{}' via mayapy pip...".format(
-            import_name, pip_package
+        print("RawKee: module '{}' needs installation — installing '{}' via mayapy pip...".format(
+            import_name, pip_requirement
         ))
         install_proc = subprocess.run(
-            [mayapy, "-m", "pip", "install", pip_package],
+            [mayapy, "-m", "pip", "install", "--upgrade", pip_requirement],
             capture_output=True,
             text=True,
         )
         if install_proc.returncode == 0:
-            print("RawKee: '{}' installed successfully.".format(pip_package))
+            print("RawKee: '{}' installed successfully.".format(pip_requirement))
             results[import_name] = "installed"
         else:
             print(
                 "RawKee: Failed to install '{}'.\n{}".format(
-                    pip_package, install_proc.stderr.strip()
+                    pip_requirement, install_proc.stderr.strip()
                 )
             )
             results[import_name] = "failed"

@@ -161,38 +161,35 @@ def _check_pip_dependencies():
     in the current session — works across all Blender versions."""
     import subprocess, importlib
 
-    # pip install-name → Python import-name
+    # pip requirement → Python import-name, optional required distribution version
     PACKAGES = {
-        "numpy":              "numpy",
-        "imageio":            "imageio",
-        "opencv-python":      "cv2",
-        "scipy":              "scipy",
-        "PySide6":            "PySide6",
-        "MaterialX":          "MaterialX",
+        "numpy":         ("numpy", None),
+        "imageio":       ("imageio", None),
+        "opencv-python": ("cv2", None),
+        "scipy":         ("scipy", None),
+        "PySide6":       ("PySide6", None),
+        "MaterialX":     ("MaterialX", None),
+        "x3d==4.0.65.8": ("x3d", "4.0.65.8"),
     }
 
-    def _importable(import_name):
+    def _importable(pip_requirement, import_name, required_version):
         try:
             __import__(import_name)
+            if required_version:
+                import importlib.metadata as metadata
+                package_name = pip_requirement.split("==", 1)[0]
+                if metadata.version(package_name) != required_version:
+                    return False
             return True
         except Exception as e:
             print(f"[RawKee] Cannot import '{import_name}': {type(e).__name__}: {e}")
             return False
 
-    def _add_pip_location(pip_name):
-        """Query pip show to find install location and add it to sys.path."""
-        show = subprocess.run(
-            [sys.executable, "-m", "pip", "show", pip_name],
-            capture_output=True, text=True,
-        )
-        for line in show.stdout.splitlines():
-            if line.startswith("Location: "):
-                loc = os.path.normpath(line[10:].strip())
-                if loc not in [os.path.normpath(p) for p in sys.path]:
-                    sys.path.insert(0, loc)
-                break
-
-    missing = [pip for pip, imp in PACKAGES.items() if not _importable(imp)]
+    missing = [
+        pip_requirement
+        for pip_requirement, (import_name, required_version) in PACKAGES.items()
+        if not _importable(pip_requirement, import_name, required_version)
+    ]
     if not missing:
         return [f"Python dependencies OK: {', '.join(PACKAGES)}"]
 
@@ -201,16 +198,19 @@ def _check_pip_dependencies():
     import site as _site
     user_site = _site.getusersitepackages()
     os.makedirs(user_site, exist_ok=True)
+    user_site_norm = os.path.normpath(user_site)
+    if user_site_norm not in [os.path.normpath(p) for p in sys.path]:
+        sys.path.insert(0, user_site)
 
     result = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--target", user_site] + missing,
+        [sys.executable, "-m", "pip", "install", "--upgrade", "--target", user_site] + missing,
         capture_output=True, text=True,
     )
 
-    # Find and register every installed package's location immediately
-    for pip_name in missing:
-        _add_pip_location(pip_name)
     importlib.invalidate_caches()
+    for module_name in list(sys.modules):
+        if module_name == "x3d" or module_name.startswith("x3d."):
+            del sys.modules[module_name]
 
     if result.returncode == 0:
         lines.append(f"Installed: {', '.join(missing)}")
@@ -274,8 +274,8 @@ def install():
     _copy_docs(repo_root, rawkee_dst)
     rawkee4blender_dst  = _copy_package(repo_root, modules_dir, "rawkee4blender")
     addon_dst           = _copy_addon_entry_point(repo_root, addons_dir)
-    status_msg          = _enable_addon(modules_dir)
     dep_lines           = _check_pip_dependencies()
+    status_msg          = _enable_addon(modules_dir)
 
     _show_result(
         "RawKee Blender Installer — Done",
