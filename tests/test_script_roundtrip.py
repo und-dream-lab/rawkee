@@ -1,0 +1,114 @@
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+import xml.etree.ElementTree as ET
+
+
+REPOSITORY_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for module_name, package_path in (
+    ("rawkee", os.path.join(REPOSITORY_ROOT, "rawkee")),
+    ("rawkee.io", os.path.join(REPOSITORY_ROOT, "rawkee", "io")),
+):
+    module = types.ModuleType(module_name)
+    module.__path__ = [package_path]
+    sys.modules[module_name] = module
+
+from rawkee.io.RKLoadSceneFromFile import RKLoadSceneFromFile
+from rawkee.io.RKSceneTraversal import RKSceneTraversal
+from rawkee.io.RKx3d import (
+    MFQuaternion,
+    SFQuaternion,
+    Scene,
+    Script,
+    X3D,
+    field,
+    isValidMFQuaternion,
+    isValidSFQuaternion,
+)
+
+
+class ScriptRoundTripTests(unittest.TestCase):
+    source = 'var pattern=/\\d+/; var path="C:\\\\tmp"; var end="]]>";'
+
+    def round_trip(self, script, extension):
+        scene = X3D(Scene=Scene(children=[script]))
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "script." + extension)
+            RKSceneTraversal().x3d2disk(scene, path, extension)
+            with open(path, encoding="utf-8") as exported:
+                text = exported.read()
+            if extension == "x3d":
+                ET.parse(path)
+            elif extension == "x3dj":
+                json.loads(text)
+            loaded = RKLoadSceneFromFile().disk2x3d(path)
+            self.assertIsNotNone(loaded)
+            return loaded.Scene.children[0], text
+
+    def test_source_and_external_url_round_trip_in_all_encodings(self):
+        for extension in ("x3dv", "x3d", "x3dj"):
+            with self.subTest(extension=extension):
+                script = Script(url=["fallback.js"], sourceCode=self.source)
+                loaded, text = self.round_trip(script, extension)
+                self.assertEqual(self.source, loaded.sourceCode)
+                self.assertTrue(loaded.url[0].replace("\\", "/").endswith("/fallback.js")
+                                or loaded.url[0] == "fallback.js")
+                if extension == "x3dv":
+                    self.assertIn("ecmascript:", text)
+                    self.assertEqual(1, text.count("url ["))
+
+    def test_typed_udf_defaults_round_trip_in_all_encodings(self):
+        values = {
+            "SFBool": True,
+            "MFBool": [True, False],
+            "SFString": r"a \b & <value>",
+            "MFString": ["one", "two"],
+            "MFFloat": [1.0, 2.0],
+            "MFVec3f": [(1.0, 2.0, 3.0), (4.0, 5.0, 6.0)],
+            "SFQuaternion": (0.0, 0.0, 0.0, 1.0),
+            "MFQuaternion": [(0.0, 0.0, 0.0, 1.0)],
+        }
+        declarations = [
+            field(type=field_type, name=field_type, accessType="initializeOnly", value=value)
+            for field_type, value in values.items()
+        ]
+        declarations.extend([
+            field(type="SFNode", name="emptySFNode", accessType="initializeOnly"),
+            field(type="MFNode", name="emptyMFNode", accessType="initializeOnly"),
+        ])
+
+        for extension in ("x3dv", "x3d", "x3dj"):
+            with self.subTest(extension=extension):
+                loaded, text = self.round_trip(Script(field=declarations), extension)
+                self.assertEqual(values, {item.name: item.value for item in loaded.field[:-2]})
+                self.assertEqual([], loaded.field[-2].children)
+                self.assertEqual([], loaded.field[-1].children)
+                if extension == "x3dv":
+                    self.assertIn("initializeOnly SFNode emptySFNode NULL", text)
+                    self.assertIn("initializeOnly MFNode emptyMFNode [\n\t]", text)
+
+    def test_classic_quoted_fields_preserve_backslashes(self):
+        script = Script(
+            url=[r"C:\textures\file.png"],
+            field=[field(type="SFString", name="path", accessType="initializeOnly", value=r"C:\tmp\name")],
+        )
+        loaded, text = self.round_trip(script, "x3dv")
+        self.assertEqual(r"C:\textures\file.png", loaded.url[0])
+        self.assertEqual(r"C:\tmp\name", loaded.field[0].value)
+        self.assertIn(r'C:\\textures\\file.png', text)
+
+    def test_quaternion_types_reject_malformed_values(self):
+        self.assertTrue(isValidSFQuaternion((0, 0, 0, 1)))
+        self.assertFalse(isValidSFQuaternion((0, 0, 1)))
+        self.assertFalse(isValidSFQuaternion("bad"))
+        self.assertFalse(isValidMFQuaternion("bad"))
+        self.assertFalse(isValidMFQuaternion([(0, 0, 1)]))
+        self.assertTrue(isValidMFQuaternion([]))
+        self.assertEqual([(0.0, 0.0, 0.0, 1.0)], MFQuaternion(SFQuaternion()).value)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -317,23 +317,32 @@ class RKSceneTraversal():
             return '[ ' + text + ' ]' if style == 'classic' else text
         return self._udfElement(value, upper, style == 'classic')
 
+    @staticmethod
+    def _classicQuotedString(value):
+        """Return a Classic/X3D string literal with embedded escapes protected."""
+        return '"' + str(value).replace('\\', '\\\\').replace('"', '\\"') + '"'
+
     def processFieldAsClassic(self, node, sFieldList, mFieldList, isMulti):
         fieldText = node.accessType + " " + node.type + " " + node.name
         if node.type == "SFNode":
-            self.writePrefix(fieldText)
             if len(node.children) > 0:
+                self.writePrefix(fieldText)
                 self.processNode(node.children[0], False, False)
             else:
-                self.writeRemaining("")
+                fieldText += " NULL"
+                if isMulti:
+                    self.writeLine(fieldText)
+                else:
+                    self.writeRemaining(fieldText)
         elif node.type == "MFNode":
-            fieldText = fieldText + "["
+            fieldText = fieldText + " ["
             self.writeLine(fieldText)
             if len(node.children) > 0:
                 self.itabs()
                 for child in node.children:
                     self.processNode(child, True, False)
                 self.dtabs()
-                self.writeLine("]")
+            self.writeLine("]")
             
         else:
             if self._udfHasValue(node):
@@ -393,7 +402,7 @@ class RKSceneTraversal():
                     sValue = 'FALSE'
                     
             elif isinstance(value, str):
-                sValue = '"' + value + '"'
+                sValue = self._classicQuotedString(value)
                 if value == "":
                     # if the string has nothing in it, then don't export this field
                     continue
@@ -419,7 +428,7 @@ class RKSceneTraversal():
                 sValue = ', '.join('TRUE' if v else 'FALSE' for v in values)
                 
             elif isinstance(values[0], str):
-                strs = ['"' + v + '"' for v in values]
+                strs = [self._classicQuotedString(v) for v in values]
                 if nType == 'Script' and field == 'url' and scriptSrc:
                     strs.insert(0, self._classicInlineScript(scriptSrc))
                     scriptSrc = ''
@@ -465,11 +474,10 @@ class RKSceneTraversal():
 
     def _classicInlineScript(self, src):
         """Quoted Classic url entry for inline Script source; continuation lines are indented to match the block."""
-        escaped = src.replace('\\', '\\\\').replace('"', '\\"')
         tabs = '\t' * self.tabs
-        lines = escaped.split('\n')
+        lines = src.split('\n')
         indented = lines[0] + (('\n' + tabs).join([''] + lines[1:]) if len(lines) > 1 else '')
-        return '"ecmascript:' + indented + '"'
+        return self._classicQuotedString('ecmascript:' + indented)
 
 
     def processROUTEAsJSON(self, node, sFieldList, isMulti, addComma):# 
