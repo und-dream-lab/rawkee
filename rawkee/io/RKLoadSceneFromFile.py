@@ -128,6 +128,16 @@ class RKLoadSceneFromFile:
         """Return {fieldName: fieldTypeString} for a node class."""
         return {decl[0]: decl[2]() for decl in nodeClass.FIELD_DECLARATIONS()}
 
+    @staticmethod
+    def _pythonFieldName(field_name):
+        """Map X3D lexical names to Python-safe attribute names."""
+        return {
+            'global': 'global_',
+            'class': 'class_',
+            'id': 'id_',
+            'style': 'style_',
+        }.get(field_name, field_name)
+
     # Classes that share a NAME() but have different field sets, ordered base→extended.
     # The loader pre-scans XML attributes and picks the first class whose field set
     # covers all attributes present in the element.
@@ -183,6 +193,24 @@ class RKLoadSceneFromFile:
                 s = s[2:]
             result.append(s)
         return result
+
+    @classmethod
+    def _upgradeNode(cls, current, tag, attr_keys, child_container_fields=None):
+        """Replace a base-class node with the extension class implied by its fields."""
+        upgraded = cls._selectClass(tag, attr_keys, child_container_fields)
+        if upgraded is None or type(upgraded) is type(current):
+            return current
+        upgraded_fields = {
+            declaration[0] for declaration in type(upgraded).FIELD_DECLARATIONS()
+        }
+        for declaration in type(current).FIELD_DECLARATIONS():
+            field_name = declaration[0]
+            if field_name in upgraded_fields:
+                try:
+                    setattr(upgraded, field_name, getattr(current, field_name))
+                except (AttributeError, TypeError, ValueError):
+                    pass
+        return upgraded
 
     def _parseStrValue(self, strVal, fType):
         """
@@ -471,8 +499,7 @@ class RKLoadSceneFromFile:
         for attrName, attrVal in elem.attrib.items():
             if attrName in ('containerField', 'sourceCode'):  # sourceCode stored as CDATA
                 continue
-            # 'global' is a Python keyword; RKx3d uses 'global_'
-            pName = 'global_' if attrName == 'global' else attrName
+            pName = self._pythonFieldName(attrName)
             fType = ftMap.get(pName)
             if fType is None or fType in ('SFNode', 'MFNode'):
                 continue
@@ -760,6 +787,16 @@ class RKLoadSceneFromFile:
             return None
         tNode = nodeTuple[0]
 
+        child_fields = [
+            key[1:] for key in nodeBody
+            if key.startswith('-')
+        ]
+        attr_keys = [
+            key[1:] for key in nodeBody
+            if key.startswith('@')
+        ]
+        tNode = self._upgradeNode(tNode, nodeType, attr_keys, child_fields)
+
         # ---- USE shortcut --------------------------------------------------
         useVal = nodeBody.get('@USE')
         if useVal:
@@ -774,7 +811,7 @@ class RKLoadSceneFromFile:
             # ---- Scalar / vector attributes (@fieldName) -------------------
             if key.startswith('@'):
                 attrName = key[1:]
-                pName    = 'global_' if attrName == 'global' else attrName
+                pName    = self._pythonFieldName(attrName)
                 fType    = ftMap.get(pName)
                 if fType is None or fType in ('SFNode', 'MFNode'):
                     continue
@@ -1095,13 +1132,22 @@ class RKLoadSceneFromFile:
                     tNode.field = []
                 tNode.field.append(fobj)
                 continue
-            pName = 'global_' if fieldName == 'global' else fieldName
+            pName = self._pythonFieldName(fieldName)
             fType = ftMap.get(pName)
 
             if fType is None:
-                # Unknown field – skip its value and continue
-                self._skipClassicFieldValue()
-                continue
+                upgraded = self._upgradeNode(tNode, nodeType, [fieldName])
+                if type(upgraded) is not type(tNode):
+                    tNode = upgraded
+                    ftMap = self._fieldTypeMap(type(tNode))
+                    fType = ftMap.get(pName)
+                    if getattr(tNode, 'DEF', ''):
+                        self._defNodes[tNode.DEF] = tNode
+                if fType is not None:
+                    pass
+                else:
+                    self._skipClassicFieldValue()
+                    continue
 
             if fType == 'SFNode':
                 childNode = self._parseClassicNode()

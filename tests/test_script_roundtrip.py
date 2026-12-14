@@ -155,6 +155,61 @@ class ScriptRoundTripTests(unittest.TestCase):
                     node, _ = RKx3d.instantiateNodeFromString(name)
                     self.assertIsInstance(node, node_type)
 
+    def test_pinned_dependency_matches_installers_and_requirements(self):
+        requirement = "x3d=={}".format(RKx3d.X3D_PACKAGE_VERSION)
+        files = (
+            os.path.join(REPOSITORY_ROOT, "requirements.txt"),
+            os.path.join(REPOSITORY_ROOT, "maya_rawkee_install_v2_1_0.py"),
+            os.path.join(REPOSITORY_ROOT, "blender_rawkee_install.py"),
+            os.path.join(REPOSITORY_ROOT, "README.md"),
+        )
+        for path in files:
+            with self.subTest(path=path):
+                with open(path, encoding="utf-8") as dependency_file:
+                    self.assertIn(requirement, dependency_file.read())
+
+    def test_classic_loaded_def_does_not_emit_empty_use(self):
+        source = """#X3D 4.1 utf8
+PROFILE Core
+
+DEF NamedGroup Group {
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            classic_path = os.path.join(directory, "input.x3dv")
+            with open(classic_path, "w", encoding="utf-8") as classic_file:
+                classic_file.write(source)
+            loaded = RKLoadSceneFromFile().disk2x3d(classic_path)
+
+            for extension in ("x3d", "x3dj"):
+                output_path = os.path.join(directory, "output." + extension)
+                RKSceneTraversal().x3d2disk(loaded, output_path, extension)
+                with open(output_path, encoding="utf-8") as output_file:
+                    output = output_file.read()
+                self.assertNotIn("USE='None'", output)
+                self.assertNotIn('"@USE": null', output)
+                self.assertNotIn('"@USE": "None"', output)
+
+    def test_python_safe_attribute_aliases_round_trip(self):
+        group = RKx3d.Group(class_="scene-node", id_="main-node", style_="wide")
+        scene = X3D(Scene=Scene(children=[group]))
+
+        with tempfile.TemporaryDirectory() as directory:
+            for extension in ("x3d", "x3dj", "x3dv"):
+                with self.subTest(extension=extension):
+                    path = os.path.join(directory, "aliases." + extension)
+                    RKSceneTraversal().x3d2disk(scene, path, extension)
+                    with open(path, encoding="utf-8") as output_file:
+                        output = output_file.read()
+                    self.assertNotIn("class_", output)
+                    self.assertNotIn("id_", output)
+                    self.assertNotIn("style_", output)
+                    loaded = RKLoadSceneFromFile().disk2x3d(path)
+                    node = loaded.Scene.children[0]
+                    self.assertEqual("scene-node", node.class_)
+                    self.assertEqual("main-node", node.id_)
+                    self.assertEqual("wide", node.style_)
+
     def test_extension_nodes_inherit_upstream_classes(self):
         self.assertTrue(issubclass(RKx3d.CGEIndexedFaceSet, x3d.IndexedFaceSet))
         self.assertTrue(issubclass(RKx3d.CGEIndexedTriangleSet, x3d.IndexedTriangleSet))
