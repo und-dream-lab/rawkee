@@ -262,28 +262,36 @@ class RKSceneTraversal():
 
     def processFieldAsClassic(self, node, sFieldList, mFieldList, isMulti):
         fieldText = node.accessType + " " + node.type + " " + node.name
+        can_initialize = node.accessType in ('initializeOnly', 'inputOutput')
         if node.type == "SFNode":
-            if len(node.children) > 0:
+            if len(node.children) > 0 and can_initialize:
                 self.writePrefix(fieldText)
                 self.processNode(node.children[0], False, False)
             else:
-                fieldText += " NULL"
+                if can_initialize:
+                    fieldText += " NULL"
                 if isMulti:
                     self.writeLine(fieldText)
                 else:
                     self.writeRemaining(fieldText)
         elif node.type == "MFNode":
-            fieldText = fieldText + " ["
-            self.writeLine(fieldText)
-            if len(node.children) > 0:
-                self.itabs()
-                for child in node.children:
-                    self.processNode(child, True, False)
-                self.dtabs()
-            self.writeLine("]")
+            if not can_initialize:
+                if isMulti:
+                    self.writeLine(fieldText)
+                else:
+                    self.writeRemaining(fieldText)
+            else:
+                fieldText = fieldText + " ["
+                self.writeLine(fieldText)
+                if len(node.children) > 0:
+                    self.itabs()
+                    for child in node.children:
+                        self.processNode(child, True, False)
+                    self.dtabs()
+                self.writeLine("]")
             
         else:
-            if self._udfHasValue(node):
+            if can_initialize and self._udfHasValue(node):
                 fieldText = fieldText + " " + self._udfValueText(node, 'classic')
             if isMulti == True:
                 self.writeLine(fieldText)

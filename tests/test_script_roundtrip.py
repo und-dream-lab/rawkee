@@ -93,6 +93,30 @@ class ScriptRoundTripTests(unittest.TestCase):
                     self.assertIn("initializeOnly SFNode emptySFNode NULL", text)
                     self.assertIn("initializeOnly MFNode emptyMFNode [\n\t]", text)
 
+    def test_classic_event_fields_have_no_initializers(self):
+        declarations = [
+            field(type="SFNode", name="nodeInput", accessType="inputOnly"),
+            field(type="SFNode", name="nodeOutput", accessType="outputOnly"),
+            field(type="MFNode", name="nodesInput", accessType="inputOnly"),
+            field(type="MFNode", name="nodesOutput", accessType="outputOnly"),
+            field(type="SFFloat", name="valueInput", accessType="inputOnly", value=3.0),
+            field(type="SFFloat", name="valueOutput", accessType="outputOnly", value=4.0),
+        ]
+
+        loaded, text = self.round_trip(Script(field=declarations), "x3dv")
+
+        self.assertIn("inputOnly SFNode nodeInput\n", text)
+        self.assertIn("outputOnly SFNode nodeOutput\n", text)
+        self.assertIn("inputOnly MFNode nodesInput\n", text)
+        self.assertIn("outputOnly MFNode nodesOutput\n", text)
+        self.assertIn("inputOnly SFFloat valueInput\n", text)
+        self.assertIn("outputOnly SFFloat valueOutput\n", text)
+        self.assertNotIn("nodeInput NULL", text)
+        self.assertNotIn("nodeOutput NULL", text)
+        self.assertNotIn("nodesInput [", text)
+        self.assertNotIn("nodesOutput [", text)
+        self.assertEqual(6, len(loaded.field))
+
     def test_classic_quoted_fields_preserve_backslashes(self):
         script = Script(
             url=[r"C:\textures\file.png"],
