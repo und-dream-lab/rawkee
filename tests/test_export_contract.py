@@ -23,7 +23,10 @@ from rawkee.io.RKx3d import (
     Appearance,
     Group,
     IndexedFaceSet,
+    IndexedLineSet,
+    GaussianSplats,
     Material,
+    PointSet,
     Scene,
     Shape,
     Transform,
@@ -49,6 +52,29 @@ class ExportContractTests(unittest.TestCase):
         self.assertEqual(maya.geometry, blender.geometry)
         self.assertEqual(maya.hanim, blender.hanim)
         self.assertNotEqual(maya.source, blender.source)
+
+    def test_explicit_empty_media_paths_are_preserved(self):
+        options = ExportOptions.from_mapping("blender", {
+            "images": "",
+            "audio": "",
+            "inline": "",
+            "materialx": "",
+        })
+        self.assertEqual("", options.paths.images)
+        self.assertEqual("", options.paths.audio)
+        self.assertEqual("", options.paths.inline)
+        self.assertEqual("", options.paths.materialx)
+
+        defaults = ExportOptions.from_mapping("blender", {
+            "images": None,
+            "audio": None,
+            "inline": None,
+            "materialx": None,
+        }).paths
+        self.assertEqual("images/", defaults.images)
+        self.assertEqual("audio/", defaults.audio)
+        self.assertEqual("inline/", defaults.inline)
+        self.assertEqual("mtlx/", defaults.materialx)
 
     def test_capability_matrix_has_required_feature_categories(self):
         features = {capability.feature for capability in CAPABILITY_MATRIX}
@@ -99,6 +125,16 @@ class ExportContractTests(unittest.TestCase):
         self.assertTrue(signature["has_appearance"])
         self.assertTrue(signature["has_material"])
         self.assertEqual(1, signature["node_counts"]["IndexedFaceSet"])
+
+    def test_geometry_contract_uses_x3d_geometry_interfaces(self):
+        for geometry in (IndexedLineSet(), PointSet(), IndexedFaceSet()):
+            with self.subTest(geometry=type(geometry).__name__):
+                document = X3D(Scene=Scene(children=[
+                    Shape(geometry=geometry)
+                ]))
+                self.assertTrue(summarize_scene(document).has_geometry)
+        document = X3D(Scene=Scene(children=[GaussianSplats()]))
+        self.assertTrue(summarize_scene(document).has_geometry)
 
 
 if __name__ == "__main__":
