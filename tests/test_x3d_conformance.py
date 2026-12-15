@@ -22,6 +22,7 @@ from x3d.x3d import _X3DNode
 from rawkee.io import RKx3d
 from rawkee.io.RKLoadSceneFromFile import RKLoadSceneFromFile
 from rawkee.io.RKSceneTraversal import RKSceneTraversal
+from rawkee.editor.RKSceneEditor import RKSceneEditor
 
 
 class X3DConformanceTests(unittest.TestCase):
@@ -159,6 +160,34 @@ Shape {
             self.assertIsInstance(material, x3d.PhysicalMaterial)
             self.assertNotIsInstance(material, RKx3d.PhysicalMaterial_X3DOM)
             self.assertEqual(0.25, material.metallic)
+
+    def test_editor_sai_traversal_ignores_upstream_parent_backrefs(self):
+        texture = x3d.ImageCubeMapTexture()
+        environment = x3d.EnvironmentLight(diffuseTexture=texture)
+        self.assertIs(environment, texture._parentNode)
+
+        editor = RKSceneEditor.__new__(RKSceneEditor)
+        editor._auto_def_counter = 0
+        editor._node_def_map = {}
+        commands = []
+        editor._collect_sai_cmds(
+            [environment], None, "children", commands, []
+        )
+        self.assertEqual(2, len(commands))
+        self.assertFalse(
+            any("_parentNode" in command for command in commands)
+        )
+        self.assertLess(
+            RKSceneEditor._MAX_SAI_PAYLOAD, 1000000
+        )
+
+    def test_profile_collection_ignores_upstream_parent_backrefs(self):
+        texture = x3d.ImageCubeMapTexture()
+        environment = x3d.EnvironmentLight(diffuseTexture=texture)
+        document = RKx3d.X3D(Scene=RKx3d.Scene(children=[environment]))
+        traversal = RKSceneTraversal()
+        traversal.collectProfileFromScene(document)
+        self.assertIn("Lighting", traversal.profDict)
 
 
 if __name__ == "__main__":
