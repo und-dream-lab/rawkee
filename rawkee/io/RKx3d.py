@@ -2745,6 +2745,7 @@ def instantiateNodeFromString(x3dType, _cache={}):
         'SpecularMaterialExtension':(SpecularMaterialExtension(), {'X_ITE':1}), # X_ITE - glTF extension
         'Sphere':(Sphere(), {'Core':1, 'Geometry3D':1, 'Grouping':1, 'Rendering':1, 'Shape':1}),
         'SphereSensor':(SphereSensor(), {'Core':1, 'Grouping':1, 'Shape':1, 'PointingDeviceSensor':1}),
+        'Skin':(CGESkin(), {'CastleEngine':1, 'Core':1, 'Geometry3D':3, 'Grouping':1, 'HAnim':1, 'Navigation':2, 'Rendering':1, 'Shape':1, 'Texturing':1}),
         'SplinePositionInterpolator':(SplinePositionInterpolator(), {'Core':1, 'Grouping':1, 'Shape':1, 'Interpolation':4}),
         'SplinePositionInterpolator2D':(SplinePositionInterpolator2D(), {'Core':1, 'Grouping':1, 'Shape':1, 'Interpolation':4}),
         'SplineScalarInterpolator':(SplineScalarInterpolator(), {'Core':1, 'Grouping':1, 'Shape':1, 'Interpolation':4}),

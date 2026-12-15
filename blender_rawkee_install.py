@@ -120,6 +120,32 @@ def _copy_addon_entry_point(repo_root, addons_dir):
     return dst
 
 
+def _prioritize_path(path):
+    """Move path to the front so newly installed packages win resolution."""
+    path_norm = os.path.normcase(os.path.normpath(path))
+    sys.path[:] = [
+        entry for entry in sys.path
+        if os.path.normcase(os.path.normpath(entry)) != path_norm
+    ]
+    sys.path.insert(0, path)
+
+
+def _refresh_x3d_import_cache(installed_requirements, module_cache=None):
+    """Evict replaced x3d modules unless RawKee already holds their classes."""
+    if module_cache is None:
+        module_cache = sys.modules
+    x3d_was_replaced = any(
+        requirement.split("==", 1)[0].lower() == "x3d"
+        for requirement in installed_requirements
+    )
+    if not x3d_was_replaced or "rawkee.io.RKx3d" in module_cache:
+        return False
+    for module_name in list(module_cache):
+        if module_name == "x3d" or module_name.startswith("x3d."):
+            del module_cache[module_name]
+    return True
+
+
 def _enable_addon(modules_dir):
     """
     Add modules_dir to sys.path for the current session and enable the addon.
@@ -198,21 +224,16 @@ def _check_pip_dependencies():
     import site as _site
     user_site = _site.getusersitepackages()
     os.makedirs(user_site, exist_ok=True)
-    user_site_norm = os.path.normpath(user_site)
-    if user_site_norm not in [os.path.normpath(p) for p in sys.path]:
-        sys.path.insert(0, user_site)
+    _prioritize_path(user_site)
 
     result = subprocess.run(
         [sys.executable, "-m", "pip", "install", "--upgrade", "--target", user_site] + missing,
         capture_output=True, text=True,
     )
 
-    importlib.invalidate_caches()
-    for module_name in list(sys.modules):
-        if module_name == "x3d" or module_name.startswith("x3d."):
-            del sys.modules[module_name]
-
     if result.returncode == 0:
+        importlib.invalidate_caches()
+        _refresh_x3d_import_cache(missing)
         lines.append(f"Installed: {', '.join(missing)}")
     else:
         lines.append("pip install FAILED — see system console for details.")

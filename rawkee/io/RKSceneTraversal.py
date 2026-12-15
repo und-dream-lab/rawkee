@@ -134,7 +134,7 @@ class RKSceneTraversal():
         sNodeList  = []
         mNodeList   = []
 
-        compNode = instantiateNodeFromString(nType)[0]
+        compNode = type(node)()
         for declaration in type(node).FIELD_DECLARATIONS():
             field_name = declaration[0]
             if field_name in ('IS', '_parentNode', '_containerField'):
@@ -144,6 +144,9 @@ class RKSceneTraversal():
                 value = getattr(node, field_name)
                 default_value = getattr(compNode, field_name)
             except (AttributeError, TypeError, ValueError):
+                continue
+
+            if field_name in ('DEF', 'USE') and not value:
                 continue
 
             if field_type == 'MFNode':
@@ -260,6 +263,16 @@ class RKSceneTraversal():
         """Return a Classic/X3D string literal with embedded escapes protected."""
         return '"' + str(value).replace('\\', '\\\\').replace('"', '\\"') + '"'
 
+    @staticmethod
+    def _serializedFieldName(field_name):
+        """Map Python-safe field names to their X3D lexical names."""
+        return {
+            'global_': 'global',
+            'class_': 'class',
+            'id_': 'id',
+            'style_': 'style',
+        }.get(field_name, field_name)
+
     def processFieldAsClassic(self, node, sFieldList, mFieldList, isMulti):
         fieldText = node.accessType + " " + node.type + " " + node.name
         can_initialize = node.accessType in ('initializeOnly', 'inputOutput')
@@ -330,9 +343,7 @@ class RKSceneTraversal():
             if tField == "DEF":
                 # Don't write out DEF as a node field
                 continue
-            # This is a fix for lighting nodes that have the 'global_' field.
-            elif tField == "global_":
-                tField = "global"
+            tField = self._serializedFieldName(tField)
                 
             value = getattr(node, sFieldList[fIdx])
             sValue = ""
@@ -522,9 +533,7 @@ class RKSceneTraversal():
         for fIdx in range(sflLen):
             tField = sFieldList[fIdx]
 
-            # This is a fix for lighting nodes that have the 'global_' field.
-            if tField == "global_":
-                tField = "global"
+            tField = self._serializedFieldName(tField)
 
                 
             value = getattr(node, sFieldList[fIdx])
@@ -695,9 +704,7 @@ class RKSceneTraversal():
         for field in sFieldList:
             tField = field
 
-            # This is a fix for lighting nodes that have the 'global_' field.
-            if tField == "global_":
-                tField = "global"
+            tField = self._serializedFieldName(tField)
                 
             mainline = mainline + " " + tField + "='"
             
@@ -836,9 +843,7 @@ class RKSceneTraversal():
         for field in sFieldList:
             tField = field
             
-            # This is a fix for lighting nodes that have the 'global_' field.
-            if tField == "global_":
-                tField = "global"
+            tField = self._serializedFieldName(tField)
 
             mainline = mainline + " " + tField + "='"
             
