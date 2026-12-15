@@ -53,6 +53,9 @@ class RAWKEE_OT_OpenSceneEditor(bpy.types.Operator):
 
     def execute(self, context):
         global _qt_app, _editor_win, _timer_live
+        # Blender 4.x, including 4.2, has known integration issues with the
+        # embedded PySide6/Qt WebEngine editor. Blender 4.2 remains supported
+        # for X3D export, but the Interaction Editor requires Blender 5.0+.
         if bpy.app.version < (5, 0, 0):
             self.report({'WARNING'},
                 "The X3D Interaction Editor requires Blender 5.0 or later. "

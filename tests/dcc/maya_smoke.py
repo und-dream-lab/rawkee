@@ -3,6 +3,7 @@ import pathlib
 import sys
 import tempfile
 import types
+import json
 
 
 REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -25,6 +26,7 @@ import maya.cmds as cmds
 
 from rawkee.io.RKLoadSceneFromFile import RKLoadSceneFromFile
 from rawkee.io.RKx3d import Scene, X3D
+from rawkee.io.RKExportContract import summarize_scene
 from rawkee4maya.maya.RKOrganizer import RKOrganizer
 
 
@@ -102,6 +104,11 @@ def main():
         loaded = RKLoadSceneFromFile().disk2x3d(output)
         if loaded is None or not loaded.Scene.children:
             raise AssertionError("Maya smoke export did not reload")
+        contract = summarize_scene(loaded)
+        if not (contract.has_transform and contract.has_geometry
+                and contract.has_appearance and contract.has_material):
+            raise AssertionError("Maya smoke export violated the shared scene contract")
+        print("RAWKEE_CONTRACT=" + json.dumps(contract.shape_signature(), sort_keys=True))
 
     print("RawKee Maya smoke test passed.")
     maya.standalone.uninitialize()
