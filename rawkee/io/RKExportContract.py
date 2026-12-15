@@ -4,6 +4,9 @@ from collections import Counter
 from dataclasses import dataclass
 import os
 
+from x3d.x3d import _X3DGeometryNode
+from x3d import GaussianSplats
+
 
 @dataclass(frozen=True)
 class ExportPaths:
@@ -54,14 +57,18 @@ class ExportOptions:
     @classmethod
     def from_mapping(cls, source, values):
         """Normalize the common Maya optionVar and Blender PropertyGroup fields."""
+        def path_value(name, default):
+            value = values.get(name)
+            return default if value is None else str(value)
+
         return cls(
             source=source,
             paths=ExportPaths(
-                project=str(values.get("project", "") or ""),
-                images=str(values.get("images", "images/") or "images/"),
-                audio=str(values.get("audio", "audio/") or "audio/"),
-                inline=str(values.get("inline", "inline/") or "inline/"),
-                materialx=str(values.get("materialx", "mtlx/") or "mtlx/"),
+                project=path_value("project", ""),
+                images=path_value("images", "images/"),
+                audio=path_value("audio", "audio/"),
+                inline=path_value("inline", "inline/"),
+                materialx=path_value("materialx", "mtlx/"),
             ),
             geometry=GeometryOptions(
                 normal_mode=int(values.get("normal_mode", 0)),
@@ -139,11 +146,15 @@ def summarize_scene(document):
     """Summarize a RawKee X3D document without depending on a DCC."""
     counts = Counter()
     visited = set()
+    geometry_found = False
 
     def walk(node):
+        nonlocal geometry_found
         if node is None or id(node) in visited:
             return
         visited.add(id(node))
+        if isinstance(node, (_X3DGeometryNode, GaussianSplats)):
+            geometry_found = True
         node_name = node.NAME() if hasattr(node, "NAME") else type(node).__name__
         counts[node_name] += 1
         for declaration in type(node).FIELD_DECLARATIONS():
@@ -165,15 +176,11 @@ def summarize_scene(document):
     for root in roots:
         walk(root)
 
-    geometry_types = {
-        "Box", "Cone", "Cylinder", "ElevationGrid", "Extrusion",
-        "IndexedFaceSet", "IndexedTriangleSet", "Sphere", "TriangleSet",
-    }
     return SceneContract(
         node_counts=dict(counts),
         root_count=len(roots),
         has_transform=bool(counts["Transform"] or counts["Group"]),
-        has_geometry=any(counts[name] for name in geometry_types),
+        has_geometry=geometry_found,
         has_appearance=bool(counts["Appearance"]),
         has_material=bool(
             counts["Material"]
