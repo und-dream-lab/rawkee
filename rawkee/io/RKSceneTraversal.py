@@ -1434,8 +1434,9 @@ class RKSceneTraversal():
         """Walk a pre-built X3D tree to populate profDict and profileType."""
         if x3dDoc is None or x3dDoc.Scene is None:
             return
+        visited = set()
         for node in x3dDoc.Scene.children:
-            self._collectNodeComponents(node)
+            self._collectNodeComponents(node, visited)
         compLen = len(self.profDict)
         if   compLen >= 36: self.evaluateForFull()
         elif compLen >= 20: self.evaluateForImmersive()
@@ -1447,18 +1448,27 @@ class RKSceneTraversal():
         self.setAdditionalComponents()
 
 
-    def _collectNodeComponents(self, node):
+    def _collectNodeComponents(self, node, visited=None):
+        if visited is None:
+            visited = set()
+        node_id = id(node)
+        if node_id in visited:
+            return
+        visited.add(node_id)
         nType = type(node).__name__
         nodeTuple = instantiateNodeFromString(nType)
         if nodeTuple and nodeTuple[1]:
             self.adjustProfileAndComponents(nodeTuple[1])
-        for value in vars(node).values():
+        private_fields = {'_parentNode', '_containerField'}
+        for name, value in vars(node).items():
+            if name in private_fields or name.endswith('__parentNode'):
+                continue
             if isinstance(value, list):
                 for item in value:
                     if hasattr(item, 'NAME'):
-                        self._collectNodeComponents(item)
+                        self._collectNodeComponents(item, visited)
             elif hasattr(value, 'NAME'):
-                self._collectNodeComponents(value)
+                self._collectNodeComponents(value, visited)
 
 
     #######################################################

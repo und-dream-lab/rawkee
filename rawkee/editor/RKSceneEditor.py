@@ -740,7 +740,8 @@ class RKNodeFieldEditor(QWidget):
 
         _is_script = (type(node).NAME() if hasattr(type(node), 'NAME') else '') == 'Script'
         # sourceCode shown in the dedicated JS editor below, not as a text line
-        _SKIP = frozenset({'DEF','USE','IS','class_','id_','style_','metadata'}
+        _SKIP = frozenset({'DEF','USE','IS','class_','id_','style_','metadata',
+                           '_parentNode','_containerField'}
                           | ({'sourceCode'} if _is_script else set()))
         sf_rows, mf_rows = [], []
 
@@ -1587,9 +1588,9 @@ class RKSceneEditor(QMainWindow):
                 self.console_widget.appendPlainText(
                     f'[ERROR] scene tree root {type(node).__name__}: {e}')
 
-    def _make_tree_item(self, node):
+    def _make_tree_item(self, node, ancestors=None):
         try:
-            return self._make_tree_item_inner(node)
+            return self._make_tree_item_inner(node, ancestors or set())
         except Exception as e:
             import traceback
             self.console_widget.appendPlainText(
@@ -1597,7 +1598,11 @@ class RKSceneEditor(QMainWindow):
                 + traceback.format_exc().strip())
             return None
 
-    def _make_tree_item_inner(self, node):
+    def _make_tree_item_inner(self, node, ancestors):
+        if id(node) in ancestors:
+            return None
+        ancestors = set(ancestors)
+        ancestors.add(id(node))
         # Skip ROUTE statements — they are not displayed in the tree
         if isinstance(node, rkx.ROUTE):
             return None
@@ -1620,7 +1625,8 @@ class RKSceneEditor(QMainWindow):
         # Recurse into child node fields using FIELD_DECLARATIONS
         if hasattr(type(node), 'FIELD_DECLARATIONS'):
             # Skip Script.field — its UDF entries are shown directly by the block below
-            _SKIP = {'class_', 'id_', 'style_', 'IS'} | (
+            _SKIP = {'class_', 'id_', 'style_', 'IS',
+                     '_parentNode', '_containerField'} | (
                 {'field'} if node_type == 'Script' else set()
             )
             for decl in type(node).FIELD_DECLARATIONS():
@@ -1645,13 +1651,13 @@ class RKSceneEditor(QMainWindow):
                     if child_nodes:
                         field_item = QTreeWidgetItem([field_name])
                         for child_node in child_nodes:
-                            child_item = self._make_tree_item(child_node)
+                            child_item = self._make_tree_item(child_node, ancestors)
                             if child_item:
                                 field_item.addChild(child_item)
                         item.addChild(field_item)
                 elif hasattr(value, 'NAME'):
                     field_item = QTreeWidgetItem([field_name])
-                    child_item = self._make_tree_item(value)
+                    child_item = self._make_tree_item(value, ancestors)
                     if child_item:
                         field_item.addChild(child_item)
                     item.addChild(field_item)
@@ -1669,7 +1675,7 @@ class RKSceneEditor(QMainWindow):
                 udf_item.setData(0, Qt.UserRole + 1, fname)  # real field name for insertion
                 for child_node in list(getattr(fobj, 'children', None) or []):
                     if hasattr(child_node, 'NAME'):
-                        child_item = self._make_tree_item(child_node)
+                        child_item = self._make_tree_item(child_node, ancestors)
                         if child_item:
                             udf_item.addChild(child_item)
                 item.addChild(udf_item)
@@ -2892,7 +2898,9 @@ class RKSceneEditor(QMainWindow):
         return None
 
     _SKIP_FIELDS = frozenset({'DEF', 'USE', 'IS', 'class_', 'id_', 'style_',
-                              'metadata', 'bboxCenter', 'bboxSize', 'bboxDisplay'})
+                              'metadata', 'bboxCenter', 'bboxSize', 'bboxDisplay',
+                              '_parentNode', '_containerField'})
+    _MAX_SAI_PAYLOAD = 250000
 
     def _sync_xite_via_sai(self):
         """Push the full Python X3D scenegraph into X_ITE via RK SAI calls."""
@@ -2930,6 +2938,11 @@ class RKSceneEditor(QMainWindow):
                 self._collect_routes(node, cmds)
             self.console_widget.appendPlainText(f'[SAI] {len(cmds)} commands generated')
             js = '\n'.join(cmds)
+            if len(js) > self._MAX_SAI_PAYLOAD:
+                self.console_widget.appendPlainText(
+                    f'[SAI] Payload is {len(js)} characters; loading via temporary file.')
+                self._sync_xite_via_file()
+                return
             self.browser.page().runJavaScript(js)
         except Exception as e:
             self.console_widget.appendPlainText(f'[ERROR] SAI sync: {e}')
@@ -2937,20 +2950,27 @@ class RKSceneEditor(QMainWindow):
     @staticmethod
     def _scene_has_script_udfs(scene):
         """Return True if any Script node in the scene has user-defined fields."""
-        def _walk(nodes):
+        def _walk(nodes, visited=None):
+            if visited is None:
+                visited = set()
             for n in (nodes or []):
+                if id(n) in visited:
+                    continue
+                visited.add(id(n))
                 if not hasattr(type(n), 'NAME'):
                     continue
                 if type(n).NAME() == 'Script' and list(getattr(n, 'field', None) or []):
                     return True
                 if hasattr(type(n), 'FIELD_DECLARATIONS'):
                     for decl in type(n).FIELD_DECLARATIONS():
+                        if decl[0] in ('_parentNode', '_containerField'):
+                            continue
                         try:
                             if decl[2]() not in ('SFNode', 'MFNode'):
                                 continue
                             val = getattr(n, decl[0], None)
                             children = val if isinstance(val, list) else ([val] if val else [])
-                            if _walk(children):
+                            if _walk(children, visited):
                                 return True
                         except Exception:
                             pass
@@ -3072,6 +3092,8 @@ class RKSceneEditor(QMainWindow):
             return
         if hasattr(node_type, 'FIELD_DECLARATIONS'):
             for decl in node_type.FIELD_DECLARATIONS():
+                if decl[0] in ('_parentNode', '_containerField'):
+                    continue
                 if decl[2] not in (_rkx.FieldType.SFNode, _rkx.FieldType.MFNode):
                     continue
                 try:

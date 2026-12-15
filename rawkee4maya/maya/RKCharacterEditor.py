@@ -31,6 +31,7 @@ except ImportError:
     
 import sys
 import os
+import re
 
 ########################################
 # Not sure why I imported this
@@ -51,6 +52,85 @@ import maya.api.OpenMayaAnim as omAnim
 import rawkee4maya.maya.nodes.sticker    as stk
 
 from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
+
+
+def _find_advanced_skeleton_script(script_paths):
+    """Find AdvancedSkeleton.mel without opening the Advanced Skeleton UI."""
+    candidates = []
+    for script_path in script_paths:
+        script_path = os.path.expandvars(os.path.expanduser(script_path.strip('" ')))
+        if not script_path or not os.path.isdir(script_path):
+            continue
+        direct = os.path.join(script_path, "AdvancedSkeleton.mel")
+        if os.path.isfile(direct):
+            candidates.append(direct)
+        try:
+            for entry in os.scandir(script_path):
+                if not entry.is_dir() or "AdvancedSkeleton" not in entry.name:
+                    continue
+                nested = os.path.join(entry.path, "AdvancedSkeleton.mel")
+                if os.path.isfile(nested):
+                    candidates.append(nested)
+        except OSError:
+            pass
+    return candidates[0] if candidates else None
+
+
+def _find_advanced_skeleton_from_shelves(script_paths):
+    """Recover an absolute Advanced Skeleton path from Maya shelf commands."""
+    for script_path in script_paths:
+        if "prefs" not in script_path and "shelves" not in script_path:
+            continue
+        shelf_dir = script_path
+        if os.path.basename(os.path.normpath(shelf_dir)).lower() != "shelves":
+            shelf_dir = os.path.join(shelf_dir, "shelves")
+        if not os.path.isdir(shelf_dir):
+            continue
+        for name in os.listdir(shelf_dir):
+            if not name.endswith(".mel"):
+                continue
+            try:
+                with open(os.path.join(shelf_dir, name), encoding="utf-8") as shelf:
+                    text = shelf.read()
+            except (OSError, UnicodeError):
+                continue
+            matches = re.findall(
+                r'source\s+\\?"([^"]*AdvancedSkeleton[^"]*AdvancedSkeleton\.mel)\\?"',
+                text,
+                re.IGNORECASE,
+            )
+            for candidate in matches:
+                candidate = candidate.replace("/", os.sep).replace("\\", os.sep)
+                if os.path.isfile(candidate):
+                    return candidate
+    return None
+
+
+def _ensure_advanced_skeleton_loaded():
+    """Source Advanced Skeleton only when its expected MEL API is unavailable."""
+    if mel.eval("exists asCreateGameEngineRootMotion"):
+        return True
+    script_paths = mel.eval("getenv MAYA_SCRIPT_PATH").split(os.pathsep)
+    script_path = _find_advanced_skeleton_script(script_paths)
+    if script_path is None:
+        script_path = _find_advanced_skeleton_from_shelves(script_paths)
+    source_attempts = []
+    if script_path is not None:
+        source_attempts.append(
+            script_path.replace("\\", "/").replace('"', '\\"')
+        )
+    # Advanced Skeleton shelf buttons traditionally use this relative path.
+    # Source it directly without invoking AdvancedSkeleton, which opens the UI.
+    source_attempts.append("AdvancedSkeletonFiles/../AdvancedSkeleton.mel")
+    for candidate in source_attempts:
+        try:
+            mel.eval('source "{}"'.format(candidate))
+        except RuntimeError:
+            continue
+        if mel.eval("exists asCreateGameEngineRootMotion"):
+            return True
+    return False
+
 
 class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
     
@@ -84,6 +164,7 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
         self.artPanel = None
         self.animationPanel = None 
         self.testPanel = None
+        self.advancedSkeletonAvailable = False
         
         self.uiPaths = os.path.abspath(__file__)
         self.uiPaths = os.path.dirname(self.uiPaths)
@@ -280,15 +361,20 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
             print("aRT not found")
             
         # Advanced Skeleton Functions
-        if mel.eval("exists asCreateGameEngineRootMotion") == True:
+        if _ensure_advanced_skeleton_loaded():
             if not self.advancedSkeletonPanel:
                 advGUIFile = QtCore.QFile(self.advancedPath)
                 advGUIFile.open(QtCore.QFile.ReadOnly)
                 self.advancedSkeletonPanel = loader.load(advGUIFile)
 
                 self.tab_widget.addTab(self.advancedSkeletonPanel, "Advanced Skeleton Functions")
+            self.advancedSkeletonAvailable = self.advancedSkeletonPanel is not None
         else:
-            print("asCreateGameEngineRootMotion() function not found")
+            print(
+                "RawKee: Advanced Skeleton integration unavailable; "
+                "asCreateGameEngineRootMotion() was not found. "
+                "The standard Character and Animation Editor remains available."
+            )
         
         # QSS Testing Tab
         #if not self.testPanel:
@@ -339,9 +425,7 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
         #self.transToDup = self.findChild(QtWidgets.QPushButton, 'transferToDuplicate')
         
         # Advanced Skeleton - Tab
-        adString = "AdvancedSkeleton"
-        envString = mel.eval('getenv MAYA_SCRIPT_PATH')
-        if adString in envString:
+        if self.advancedSkeletonAvailable:
             self.estIPose  = self.findChild(QtWidgets.QPushButton, 'estIPose')
             self.estAPose  = self.findChild(QtWidgets.QPushButton, 'estAPose')
             self.estTPose  = self.findChild(QtWidgets.QPushButton, 'estTPose')
@@ -410,7 +494,8 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
         self.haNameEd.textEdited.connect(self.setHaNameText)
         
         # HAnim Joint Rotation Order
-        self.rotCBAS.currentIndexChanged.connect(self.setRotOrderValue)
+        if self.rotCBAS is not None:
+            self.rotCBAS.currentIndexChanged.connect(self.setRotOrderValue)
         #self.rotCBGN.currentIndexChanged.connect(self.setRotOrderValue)
         self.rotCBHA.currentIndexChanged.connect(self.setRotOrderValue)
         
@@ -419,10 +504,7 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
         self.setCGESkinButton.clicked.connect(self.buildCGESkinFromSkeleton)
         
         # Advanced Skeleton - Tab
-        # estIPose will be == to None if Advanced Skeleton is not found.
-        adString = "AdvancedSkeleton"
-        envString = mel.eval('getenv MAYA_SCRIPT_PATH')
-        if adString in envString:
+        if self.advancedSkeletonAvailable:
             self.estIPose.clicked.connect(cmds.rkEstimateIPoseForASGS)
             self.estAPose.clicked.connect(cmds.rkEstimateAPoseForASGS)
             self.estTPose.clicked.connect(cmds.rkEstimateTPoseForASGS)

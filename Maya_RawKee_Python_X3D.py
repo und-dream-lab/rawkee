@@ -1600,12 +1600,9 @@ def runRawKeeInitializer(plugin):
     RAWKEE_BASE = RKWeb3D.__file__.replace("\\", "/").rsplit("/", 1)[0]
     mel.eval('source "' + RAWKEE_BASE + '/mel/x3d.mel"')
     
-    # Check to see if the Advanced Skelton Scripts are installed, and if they are, 
-    # source the main AS script.
-    adString = "AdvancedSkeleton"
-    envString = mel.eval('getenv MAYA_SCRIPT_PATH')
-    if adString in envString:
-        mel.eval('source "AdvancedSkeletonFiles/../AdvancedSkeleton.mel"')
+    # Source Advanced Skeleton from its actual script path without opening its UI.
+    from rawkee4maya.maya.RKCharacterEditor import _ensure_advanced_skeleton_loaded
+    if _ensure_advanced_skeleton_loaded():
         print("Sourced mel scripts for Advanced Skeleton toolset. Adding Advanced Skeleton functionality to RawKee HAnim Character Export")
     else:
         print("Advanced Skeleton Not Found\nDownload and install Advanced Skeleton to add additional HAnim Character functionality to RawKee.\nhttps://animationstudios.com.au/")
