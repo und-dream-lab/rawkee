@@ -36,6 +36,7 @@ import shutil
 from rawkee.io.RKSceneTraversal import RKSceneTraversal
 from rawkee.io.RKx3d import *
 from rawkee.tools.RKTools         import RKTools
+from rawkee.io.RKExportContract import ExportOptions
 
 # ---------------------------------------------------------------------------
 #  Axis-conversion matrix  Blender Z-up → X3D Y-up
@@ -187,6 +188,25 @@ class RKOrganizerBlender:
         self.rkExportAnimations = opts.export_animations
 
         self.trv.setDecimalPlaces(self.rkFDecimalLimit)
+        self.export_options = ExportOptions.from_mapping("blender", {
+            "project": self.rkPrjDir,
+            "images": self.rkImagePath,
+            "audio": self.rkAudioPath,
+            "inline": self.rkInlinePath,
+            "materialx": self.rkMatXPath,
+            "export_sites": self.rkUseHAnimSites,
+            "maximum_influences": self.rkSkinInfluence,
+            "normal_mode": self.rkNormalOpts,
+            "crease_angle": self.rkCreaseAngle,
+            "color_mode": self.rkColorOpts,
+            "force_triangles": self.rkIsTriangles,
+            "export_tangents": self.rkExportTangents,
+            "decimal_places": self.rkFDecimalLimit,
+            "consolidate_media": self.rkConsolidate,
+            "export_metadata": self.rkExportMetadata,
+            "export_animations": self.rkExportAnimations,
+            "encoding": self.exEncoding,
+        })
 
 
     # -----------------------------------------------------------------------
@@ -195,9 +215,14 @@ class RKOrganizerBlender:
 
     def checkSubDirs(self, fullPath):
         """Create sub-directories for consolidated media next to the output file."""
-        base = os.path.dirname(fullPath)
-        self.imageMoveDir = os.path.normpath(os.path.join(base, self.rkImagePath))
-        self.audioMoveDir = os.path.normpath(os.path.join(base, self.rkAudioPath))
+        paths = ExportOptions.from_mapping("blender", {
+            "images": self.rkImagePath,
+            "audio": self.rkAudioPath,
+            "inline": self.rkInlinePath,
+            "materialx": self.rkMatXPath,
+        }).paths.resolve_directories(fullPath)
+        self.imageMoveDir = paths["images"]
+        self.audioMoveDir = paths["audio"]
         if self.rkConsolidate:
             os.makedirs(self.imageMoveDir, exist_ok=True)
             os.makedirs(self.audioMoveDir, exist_ok=True)

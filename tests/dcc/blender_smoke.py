@@ -1,17 +1,23 @@
 import os
 import pathlib
+import site
 import sys
 import tempfile
+import json
 
 
 REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
+user_site = site.getusersitepackages()
+if user_site not in sys.path:
+    sys.path.insert(0, user_site)
 
 import bpy
 
 from rawkee.io.RKLoadSceneFromFile import RKLoadSceneFromFile
 from rawkee.io.RKx3d import Scene, X3D
+from rawkee.io.RKExportContract import summarize_scene
 from rawkee4blender.blender.RKOrganizerBlender import RKOrganizerBlender
 
 
@@ -31,6 +37,11 @@ def main():
         loaded = RKLoadSceneFromFile().disk2x3d(output)
         if loaded is None or not loaded.Scene.children:
             raise AssertionError("Blender smoke export did not reload")
+        contract = summarize_scene(loaded)
+        if not (contract.has_transform and contract.has_geometry
+                and contract.has_appearance and contract.has_material):
+            raise AssertionError("Blender smoke export violated the shared scene contract")
+        print("RAWKEE_CONTRACT=" + json.dumps(contract.shape_signature(), sort_keys=True))
 
     print("RawKee Blender smoke test passed.")
 

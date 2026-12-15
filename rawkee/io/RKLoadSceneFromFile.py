@@ -156,7 +156,7 @@ class RKLoadSceneFromFile:
         if not chain:
             return None
         needed = frozenset(
-            'global_' if a == 'global' else a
+            cls._pythonFieldName(a)
             for a in list(attr_keys) + list(child_container_fields or [])
             if a and a != 'containerField'
         )
@@ -1137,9 +1137,11 @@ class RKLoadSceneFromFile:
 
             if fType is None:
                 upgraded = self._upgradeNode(tNode, nodeType, [fieldName])
-                if type(upgraded) is not type(tNode):
+                upgraded_types = self._fieldTypeMap(type(upgraded))
+                if (type(upgraded) is not type(tNode)
+                        and pName in upgraded_types):
                     tNode = upgraded
-                    ftMap = self._fieldTypeMap(type(tNode))
+                    ftMap = upgraded_types
                     fType = ftMap.get(pName)
                     if getattr(tNode, 'DEF', ''):
                         self._defNodes[tNode.DEF] = tNode

@@ -117,6 +117,49 @@ class X3DConformanceTests(unittest.TestCase):
                                 RKx3d.ClearcoatMaterialExtension,
                             )
 
+    def test_standard_physical_material_is_not_misclassified_by_alias_fields(self):
+        material = RKx3d.PhysicalMaterial(
+            id_="mat",
+            class_="material-class",
+            style_="pbr",
+            metallic=0.25,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for extension in ("x3d", "x3dj"):
+                with self.subTest(encoding=extension):
+                    loaded = self._round_trip(material, extension, directory)
+                    self.assertIsInstance(loaded, x3d.PhysicalMaterial)
+                    self.assertNotIsInstance(loaded, RKx3d.PhysicalMaterial_X3DOM)
+                    self.assertNotIsInstance(loaded, RKx3d.PhysicalMaterialExt)
+                    self.assertEqual(0.25, loaded.metallic)
+                    self.assertEqual("mat", loaded.id_)
+                    self.assertEqual("material-class", loaded.class_)
+                    self.assertEqual("pbr", loaded.style_)
+
+    def test_classic_unknown_field_does_not_replace_parsed_node(self):
+        source = """#X3D 4.1 utf8
+PROFILE Core
+
+Shape {
+    appearance Appearance {
+        material PhysicalMaterial {
+            metallic 0.25
+            vendorFlag TRUE
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "unknown-field.x3dv")
+            with open(path, "w", encoding="utf-8") as source_file:
+                source_file.write(source)
+            with redirect_stdout(io.StringIO()):
+                loaded = RKLoadSceneFromFile().disk2x3d(path)
+            material = loaded.Scene.children[0].appearance.material
+            self.assertIsInstance(material, x3d.PhysicalMaterial)
+            self.assertNotIsInstance(material, RKx3d.PhysicalMaterial_X3DOM)
+            self.assertEqual(0.25, material.metallic)
+
 
 if __name__ == "__main__":
     unittest.main()

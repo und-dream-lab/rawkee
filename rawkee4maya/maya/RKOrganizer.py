@@ -14,6 +14,7 @@ import rawkee4maya.maya.RKufe as rkufe
 from rawkee4maya.maya.RKInterfaces   import RKInterfaces
 from rawkee.io.RKSceneTraversal      import RKSceneTraversal
 from rawkee.tools.RKTools            import RKTools
+from rawkee.io.RKExportContract import ExportOptions
 
 # Pushed Material Export into RKMaterials.py
 import rawkee4maya.maya.RKMaterials as rkMat
@@ -278,6 +279,25 @@ class RKOrganizer():
             self.activePrjDir = self.rkCastlePrjDir
         elif self.rkExportMode == 2:
             self.activePrjDir = self.rkSunrizePrjDir
+
+        self.export_options = ExportOptions.from_mapping("maya", {
+            "project": self.activePrjDir,
+            "images": self.rkImagePath,
+            "audio": self.rkAudioPath,
+            "inline": self.localInlinePath,
+            "materialx": self.rkMatXPath,
+            "export_sites": self.rkUseHAnimSites,
+            "maximum_influences": self.rkSkinInfluence,
+            "normal_mode": self.rkNormalOpts,
+            "crease_angle": self.rkCreaseAngle,
+            "color_mode": self.rkColorOpts,
+            "force_triangles": self.rkIsTriangles,
+            "export_tangents": self.rkExportTangents,
+            "decimal_places": self.rkFDecimalLimit,
+            "consolidate_media": self.rkConsolidate,
+            "export_metadata": self.exMetadata,
+            "encoding": self.exEncoding,
+        })
 
 
     #######################################################################################
@@ -6410,24 +6430,11 @@ class RKOrganizer():
         
 
     def checkSubDirs(self, fullPath):
-        pdir = os.path.dirname(fullPath)
-        
-        imgPath = os.path.dirname(pdir + "/" + self.rkImagePath) #cmds.optionVar( q='rkImagePath' ))
-        audPath = os.path.dirname(pdir + "/" + self.rkAudioPath) #cmds.optionVar( q='rkAudioPath' ))
-        #inlPath = os.path.dirname(pdir + "/" + cmds.optionVar( q='rkInlinePath'))
-        
-        if not os.path.exists(imgPath):
-            os.mkdir(imgPath)
-
-        if not os.path.exists(audPath):
-            os.mkdir(audPath)
-
-        #if not os.path.exists(inlPath):
-        #    os.mkdir(inlPath)
-
-        self.imageMoveDir  = imgPath
-        self.audioMoveDir  = audPath
-        #self.inlineMoveDir = inlPath
+        directories = self.export_options.paths.resolve_directories(fullPath)
+        for key in ("images", "audio"):
+            os.makedirs(directories[key], exist_ok=True)
+        self.imageMoveDir = directories["images"]
+        self.audioMoveDir = directories["audio"]
 
 
     def getSFColor(self, r, g, b):

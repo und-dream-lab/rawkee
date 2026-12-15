@@ -29,8 +29,12 @@ class BlenderInstallerTests(unittest.TestCase):
         try:
             sys.path = old_path
             prioritize_path("user-site")
-            self.assertEqual(["user-site", "old-x3d-location", "other-location"],
-                             sys.path)
+            expected = ["user-site", "old-x3d-location", "other-location"]
+            if os.path.normcase("USER-SITE") != os.path.normcase("user-site"):
+                expected.append("USER-SITE")
+            self.assertEqual(expected, sys.path)
+            self.assertEqual(os.path.normcase("user-site"),
+                             os.path.normcase(sys.path[0]))
         finally:
             sys.path = original_path
 
