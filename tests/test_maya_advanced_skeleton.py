@@ -99,6 +99,69 @@ class AdvancedSkeletonDetectionTests(unittest.TestCase):
                 )
             self.assertEqual(script, finder([shelves]))
 
+    def test_shelf_path_need_not_have_advanced_skeleton_directory(self):
+        finder, = _load_functions("_find_advanced_skeleton_from_shelves")
+        with tempfile.TemporaryDirectory() as prefs:
+            shelves = os.path.join(prefs, "shelves")
+            install = os.path.join(prefs, "tools", "rigging_tools")
+            os.makedirs(shelves)
+            os.makedirs(install)
+            script = os.path.join(install, "AdvancedSkeleton.mel")
+            with open(script, "w", encoding="utf-8"):
+                pass
+            with open(os.path.join(shelves, "shelf_Custom.mel"), "w",
+                      encoding="utf-8") as shelf:
+                shelf.write(
+                    '-command "source \\"{}\\";AdvancedSkeleton;"'.format(
+                        script.replace("\\", "/")
+                    )
+                )
+            self.assertEqual(script, finder([shelves]))
+
+    def test_finds_shelf_from_prefs_scripts_sibling(self):
+        finder, = _load_functions("_find_advanced_skeleton_from_shelves")
+        with tempfile.TemporaryDirectory() as prefs:
+            scripts = os.path.join(prefs, "scripts")
+            shelves = os.path.join(prefs, "shelves")
+            install = os.path.join(prefs, "AdvancedSkeleton")
+            os.makedirs(scripts)
+            os.makedirs(shelves)
+            os.makedirs(install)
+            script = os.path.join(install, "AdvancedSkeleton.mel")
+            with open(script, "w", encoding="utf-8"):
+                pass
+            with open(os.path.join(shelves, "shelf_Custom.mel"), "w",
+                      encoding="utf-8") as shelf:
+                shelf.write(
+                    '-command "source \\"{}\\";AdvancedSkeleton;"'.format(
+                        script.replace("\\", "/")
+                    )
+                )
+            self.assertEqual(script, finder([scripts]))
+
+    def test_finds_biped_selector_beside_main_script(self):
+        finder, = _load_functions(
+            "_find_advanced_skeleton_selector",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            install = os.path.join(directory, "AdvancedSkeleton")
+            selector = os.path.join(
+                install, "AdvancedSkeletonFiles", "Selector", "biped.mel"
+            )
+            os.makedirs(os.path.dirname(selector))
+            script = os.path.join(install, "AdvancedSkeleton.mel")
+            with open(script, "w", encoding="utf-8"):
+                pass
+            with open(selector, "w", encoding="utf-8"):
+                pass
+            finder.__globals__["_find_advanced_skeleton_script"] = (
+                lambda paths: script
+            )
+            finder.__globals__["_find_advanced_skeleton_from_shelves"] = (
+                lambda paths: None
+            )
+            self.assertEqual(selector, finder([directory]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,7 @@ except ImportError:
 import sys
 import os
 import re
+import json
 
 ########################################
 # Not sure why I imported this
@@ -50,6 +51,11 @@ import maya.api.OpenMayaAnim as omAnim
 
 #Sticker App for applying Outliner icons
 import rawkee4maya.maya.nodes.sticker    as stk
+from rawkee4maya.maya.RKCharacterRigService import RKCharacterRigService
+from rawkee4maya.maya.RKRigDetection import (
+    advanced_skeleton_rig_root,
+    find_advanced_skeleton_main,
+)
 
 from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 
@@ -78,12 +84,23 @@ def _find_advanced_skeleton_script(script_paths):
 
 def _find_advanced_skeleton_from_shelves(script_paths):
     """Recover an absolute Advanced Skeleton path from Maya shelf commands."""
+    shelf_dirs = []
     for script_path in script_paths:
-        if "prefs" not in script_path and "shelves" not in script_path:
+        normalized = os.path.normpath(script_path.strip('" '))
+        path_name = os.path.basename(normalized).lower()
+        if path_name == "shelves":
+            shelf_dir = normalized
+        elif path_name == "scripts":
+            shelf_dir = os.path.join(os.path.dirname(normalized), "shelves")
+        elif path_name == "prefs":
+            shelf_dir = os.path.join(normalized, "shelves")
+        else:
             continue
-        shelf_dir = script_path
-        if os.path.basename(os.path.normpath(shelf_dir)).lower() != "shelves":
-            shelf_dir = os.path.join(shelf_dir, "shelves")
+        shelf_key = os.path.normcase(shelf_dir)
+        if shelf_key not in [os.path.normcase(path) for path in shelf_dirs]:
+            shelf_dirs.append(shelf_dir)
+
+    for shelf_dir in shelf_dirs:
         if not os.path.isdir(shelf_dir):
             continue
         for name in os.listdir(shelf_dir):
@@ -95,7 +112,7 @@ def _find_advanced_skeleton_from_shelves(script_paths):
             except (OSError, UnicodeError):
                 continue
             matches = re.findall(
-                r'source\s+\\?"([^"]*AdvancedSkeleton[^"]*AdvancedSkeleton\.mel)\\?"',
+                r'source\s+\\?"([^"]*AdvancedSkeleton\.mel)\\?"',
                 text,
                 re.IGNORECASE,
             )
@@ -132,6 +149,46 @@ def _ensure_advanced_skeleton_loaded():
     return False
 
 
+def _find_advanced_skeleton_selector(script_paths=None):
+    """Return the absolute biped selector path for the installed AS rig."""
+    if script_paths is None:
+        script_paths = mel.eval(
+            "getenv MAYA_SCRIPT_PATH"
+        ).split(os.pathsep)
+    advanced_skeleton = _find_advanced_skeleton_script(script_paths)
+    if advanced_skeleton is None:
+        advanced_skeleton = _find_advanced_skeleton_from_shelves(script_paths)
+    roots = []
+    if advanced_skeleton is not None:
+        roots.append(os.path.dirname(advanced_skeleton))
+    roots.extend(
+        os.path.expandvars(os.path.expanduser(path.strip('" ')))
+        for path in script_paths
+        if path
+    )
+    for root in roots:
+        for relative in (
+            ("AdvancedSkeletonFiles", "Selector", "biped.mel"),
+            ("Selector", "biped.mel"),
+        ):
+            candidate = os.path.join(root, *relative)
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+def _source_advanced_skeleton_biped_selector():
+    selector = _find_advanced_skeleton_selector()
+    if selector is None:
+        raise RuntimeError(
+            "Unable to locate AdvancedSkeletonFiles/Selector/biped.mel. "
+            "Check the Advanced Skeleton installation and MAYA_SCRIPT_PATH."
+        )
+    mel.eval('source "{}"'.format(
+        selector.replace("\\", "/").replace('"', '\\"')
+    ))
+
+
 class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
     
     OBJECT_NAME = "RKCharacterEditor"
@@ -164,6 +221,8 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
         self.artPanel = None
         self.animationPanel = None 
         self.testPanel = None
+        self.unifiedRigPanel = None
+        self.rigService = RKCharacterRigService()
         self.advancedSkeletonAvailable = False
         
         self.uiPaths = os.path.abspath(__file__)
@@ -268,6 +327,132 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
     def cleanUpOnEditorClose(self):
         print("cleanup")
 
+    def inspectUnifiedRig(self):
+        try:
+            self.rigReportView.setPlainText(
+                self.rigService.inspect_text()
+            )
+        except (LookupError, ValueError) as error:
+            self.rigReportView.setPlainText("RawKee rig error: {}".format(
+                error
+            ))
+        self.refreshNamedPoseList()
+
+    def refreshNamedPoseList(self):
+        self.namedPoseList.clear()
+        try:
+            poses = self.rigService.list_named_poses()
+        except (LookupError, RuntimeError, ValueError):
+            return
+        for pose in poses:
+            label = pose["name"]
+            if pose["is_export_pose"]:
+                label += "  (export pose)"
+            item = QtWidgets.QListWidgetItem(label)
+            item.setData(QtCore.Qt.UserRole, pose["source_id"])
+            self.namedPoseList.addItem(item)
+
+    def selectedNamedPoseId(self):
+        item = self.namedPoseList.currentItem()
+        if item is None:
+            raise LookupError("Select a pose in the list first.")
+        return item.data(QtCore.Qt.UserRole)
+
+    def addNamedPose(self):
+        try:
+            pose = self.rigService.add_named_pose(self.namedPoseName.text())
+            self.rigReportView.setPlainText(
+                "Saved pose '{}' ({} control values).".format(
+                    pose["name"], len(pose["values"])
+                )
+            )
+        except (LookupError, RuntimeError, ValueError, NotImplementedError) as error:
+            self.rigReportView.setPlainText("RawKee pose error: {}".format(
+                error
+            ))
+        self.refreshNamedPoseList()
+
+    def applyNamedPose(self):
+        try:
+            pose = self.rigService.apply_named_pose(
+                self.selectedNamedPoseId()
+            )
+            self.rigReportView.setPlainText(
+                "Applied pose '{}'.".format(pose["name"])
+            )
+        except (LookupError, RuntimeError, ValueError, NotImplementedError) as error:
+            self.rigReportView.setPlainText("RawKee pose error: {}".format(
+                error
+            ))
+
+    def deleteNamedPose(self):
+        try:
+            source_id = self.selectedNamedPoseId()
+            answer = cmds.confirmDialog(
+                title="Delete Pose",
+                message="Delete the pose '{}'?".format(source_id),
+                button=["Delete", "Cancel"],
+                defaultButton="Cancel",
+                cancelButton="Cancel",
+                dismissString="Cancel",
+            )
+            if answer != "Delete":
+                return
+            self.rigService.delete_named_pose(source_id)
+            self.rigReportView.setPlainText(
+                "Deleted pose '{}'.".format(source_id)
+            )
+        except (LookupError, RuntimeError, ValueError, NotImplementedError) as error:
+            self.rigReportView.setPlainText("RawKee pose error: {}".format(
+                error
+            ))
+        self.refreshNamedPoseList()
+
+    def captureUnifiedExportPose(self):
+        try:
+            pose = self.rigService.capture_pose(
+                self.rigPoseName.text().strip()
+            )
+            self.rigReportView.setPlainText(
+                json.dumps(pose, indent=2, sort_keys=True)
+            )
+        except (LookupError, RuntimeError, ValueError, NotImplementedError) as error:
+            self.rigReportView.setPlainText("RawKee pose error: {}".format(
+                error
+            ))
+
+    def updateUnifiedConversionOptions(self):
+        is_hanim = self.rigExportType.currentText() == "HAnimHumanoid"
+        self.rigSkeletalConfig.setEnabled(is_hanim)
+
+    def convertUnifiedExportCharacter(self):
+        try:
+            self.rigService.inspect()
+            result = self.rigService.convert(
+                self.rigExportType.currentText(),
+                self.rigSkeletalConfig.currentText(),
+            )
+            self.rigReportView.setPlainText(
+                "Created RawKee character scenegraph under existing scene:\n\n"
+                + json.dumps(result, indent=2, sort_keys=True)
+            )
+            self.refreshNamedPoseList()
+        except Exception as error:
+            self.rigReportView.setPlainText(
+                "RawKee conversion error: {}".format(error)
+            )
+
+    def applyUnifiedExportPose(self):
+        try:
+            pose = self.rigService.apply_export_pose()
+            self.rigReportView.setPlainText(
+                json.dumps(pose, indent=2, sort_keys=True)
+            )
+        except (LookupError, RuntimeError, ValueError, NotImplementedError) as error:
+            self.rigReportView.setPlainText("RawKee pose error: {}".format(
+                error
+            ))
+
 
     def add_to_character_editor_workspace_control(self):
         character_editor_workspace_control = omui.MQtUtil.findControl(self.character_editor_control_name())
@@ -328,6 +513,73 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
             animGUIFile.open(QtCore.QFile.ReadOnly)
             self.animationPanel = loader.load(animGUIFile)
         self.tab_widget.addTab(self.animationPanel, "Character Animation Setup for X3D Export")
+
+        self.unifiedRigPanel = QtWidgets.QWidget()
+        unified_layout = QtWidgets.QVBoxLayout(self.unifiedRigPanel)
+        action_layout = QtWidgets.QHBoxLayout()
+        self.refreshRigButton = QtWidgets.QPushButton("Inspect Selected Rig")
+        self.captureRigPoseButton = QtWidgets.QPushButton(
+            "Capture Export Pose"
+        )
+        self.applyRigPoseButton = QtWidgets.QPushButton("Apply Export Pose")
+        self.rigPoseName = QtWidgets.QLineEdit("rk_export_pose")
+        action_layout.addWidget(self.refreshRigButton)
+        action_layout.addWidget(self.rigPoseName)
+        action_layout.addWidget(self.captureRigPoseButton)
+        action_layout.addWidget(self.applyRigPoseButton)
+        self.namedPoseName = QtWidgets.QLineEdit("pose_1")
+        self.addNamedPoseButton = QtWidgets.QPushButton("Add Pose")
+        self.addNamedPoseButton.setToolTip(
+            "Save the current values of the rig controls as a new pose."
+        )
+        self.namedPoseList = QtWidgets.QListWidget()
+        self.namedPoseList.setToolTip(
+            "Poses of the inspected character. Double-click to apply."
+        )
+        self.namedPoseList.setMaximumHeight(110)
+        self.applyNamedPoseButton = QtWidgets.QPushButton(
+            "Apply Selected Pose"
+        )
+        self.deleteNamedPoseButton = QtWidgets.QPushButton(
+            "Delete Selected Pose"
+        )
+        pose_add_layout = QtWidgets.QHBoxLayout()
+        pose_add_layout.addWidget(QtWidgets.QLabel("Poses"))
+        pose_add_layout.addWidget(self.namedPoseName)
+        pose_add_layout.addWidget(self.addNamedPoseButton)
+        pose_edit_layout = QtWidgets.QHBoxLayout()
+        pose_edit_layout.addWidget(self.applyNamedPoseButton)
+        pose_edit_layout.addWidget(self.deleteNamedPoseButton)
+        conversion_layout = QtWidgets.QHBoxLayout()
+        self.rigExportType = QtWidgets.QComboBox()
+        self.rigExportType.addItems(("HAnimHumanoid", "CGESkin"))
+        self.rigSkeletalConfig = QtWidgets.QComboBox()
+        self.rigSkeletalConfig.addItems(("RAWKEE", "BASIC"))
+        self.convertRigButton = QtWidgets.QPushButton(
+            "Create RawKee Character"
+        )
+        conversion_layout.addWidget(QtWidgets.QLabel("Export Type"))
+        conversion_layout.addWidget(self.rigExportType)
+        conversion_layout.addWidget(QtWidgets.QLabel("Skeleton"))
+        conversion_layout.addWidget(self.rigSkeletalConfig)
+        conversion_layout.addWidget(self.convertRigButton)
+        self.rigReportView = QtWidgets.QPlainTextEdit()
+        self.rigReportView.setReadOnly(True)
+        instruction = QtWidgets.QLabel(
+            "Select the source rig or deformation root, then click Inspect. "
+            "Conversion creates one RawKee character Transform, duplicates "
+            "the deformation skeleton beneath it, parents the existing rig "
+            "and geometry beneath it, and retargets the existing meshes."
+        )
+        instruction.setWordWrap(True)
+        unified_layout.addLayout(action_layout)
+        unified_layout.addLayout(pose_add_layout)
+        unified_layout.addWidget(self.namedPoseList)
+        unified_layout.addLayout(pose_edit_layout)
+        unified_layout.addLayout(conversion_layout)
+        unified_layout.addWidget(instruction)
+        unified_layout.addWidget(self.rigReportView)
+        self.tab_widget.addTab(self.unifiedRigPanel, "Unified Rig")
         
         # Create Standard HAnim Skeleton
         if not self.hanimSkeletonPanel:
@@ -447,6 +699,26 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
 
 
     def create_connections(self):
+        self.refreshRigButton.clicked.connect(self.inspectUnifiedRig)
+        self.captureRigPoseButton.clicked.connect(
+            self.captureUnifiedExportPose
+        )
+        self.applyRigPoseButton.clicked.connect(self.applyUnifiedExportPose)
+        self.addNamedPoseButton.clicked.connect(self.addNamedPose)
+        self.applyNamedPoseButton.clicked.connect(self.applyNamedPose)
+        self.deleteNamedPoseButton.clicked.connect(self.deleteNamedPose)
+        self.namedPoseList.itemDoubleClicked.connect(
+            lambda item: self.applyNamedPose()
+        )
+        self.convertRigButton.clicked.connect(
+            #self.buildHAnimHumanoidFromSkeleton
+            self.convertUnifiedExportCharacter
+        )
+        self.rigExportType.currentTextChanged.connect(
+            self.updateUnifiedConversionOptions
+        )
+        self.updateUnifiedConversionOptions()
+
         # Context menu
         cgTree        = self.findChild(QtWidgets.QTreeWidget, 'characterTree')
         cgTree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -529,7 +801,20 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
     # Advnaced Skeleton Set Duplicate Skeleton
     #################################################
     def asGenerateHAnimCompliantSkeleton(self):
+        selected = cmds.ls(selection=True, long=True) or []
+        if not selected:
+            raise RuntimeError("Select the Advanced Skeleton rig root.")
+        rig_root = advanced_skeleton_rig_root(
+            find_advanced_skeleton_main(selected)
+        )
         cmds.rkAdvancedSkeleton()
+        containers = cmds.ls(selection=True, long=True) or []
+        if not containers:
+            raise RuntimeError(
+                "rkAdvancedSkeleton did not leave an HAnim container selected."
+            )
+        container = containers[0]
+        cmds.parent(rig_root, container)
         rotOrder = self.rotOrderValue
         self.changeSkeletonRotOrder("GameSkeletonRoot_M", rotOrder)
         

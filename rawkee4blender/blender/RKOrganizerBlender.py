@@ -37,6 +37,8 @@ from rawkee.io.RKSceneTraversal import RKSceneTraversal
 from rawkee.io.RKx3d import *
 from rawkee.tools.RKTools         import RKTools
 from rawkee.io.RKExportContract import ExportOptions
+from rawkee.io.RKCharacterProjection import project_character
+from rawkee4blender.blender.RKRigDetection import default_registry
 
 # ---------------------------------------------------------------------------
 #  Axis-conversion matrix  Blender Z-up → X3D Y-up
@@ -143,6 +145,7 @@ class RKOrganizerBlender:
         self.animation_data  = []   # list of (x3d_timer, x3d_interps, routes)
         self.imageMoveDir    = ""
         self.audioMoveDir    = ""
+        self.characterProjections = {}
         self.fullPath        = ""
         self.exportedTextures = {}  # src_path → dest_relative_url
 
@@ -369,7 +372,10 @@ class RKOrganizerBlender:
         # Objects directly inside this collection (only those without parents
         # reversed() matches the outliner top-to-bottom display order
         for obj in reversed(list(collection.objects)):
-            if obj.parent is None or obj.parent not in collection.objects:
+            if (
+                obj.parent is None
+                or obj.parent.name not in collection.objects
+            ):
                 self._process_object(x3dTarget, obj, context, is_root=is_root)
 
         # Recurse into child collections
@@ -1313,11 +1319,59 @@ class RKOrganizerBlender:
         hh.rotation    = rot
         hh.scale       = sca
 
+        registry = default_registry()
+        report = registry.detect([arm_obj.name])
+        if report.is_ambiguous or not report.selected.character_roots:
+            raise ValueError(
+                "Cannot export Blender character '{}': detection is "
+                "ambiguous or unsupported.".format(arm_obj.name)
+            )
+        character = registry.describe([arm_obj.name], report)
+        projection = project_character(character)
+        self.characterProjections[arm_obj.name] = projection
+        hh.name = projection.humanoid.name
+        hh.displacers = list(projection.humanoid.displacers)
+        hh.sites = list(projection.humanoid.sites)
+
         # Export the skeleton joint hierarchy
-        arm    = arm_obj.data
-        roots  = [b for b in arm.bones if b.parent is None]
+        selected_names = {
+            joint.native_name for joint in character.joints
+        }
+        arm = arm_obj.data
+        roots = [
+            bone for bone in arm.bones
+            if bone.name in selected_names and (
+                bone.parent is None
+                or bone.parent.name not in selected_names
+            )
+        ]
         for root_bone in roots:
-            self._process_hanim_joint(hh, arm_obj, root_bone, context)
+            self._process_hanim_joint(
+                hh, arm_obj, root_bone, context,
+                selected_names=selected_names,
+                semantic_by_native={
+                    joint.native_name: joint.semantic_name
+                    or joint.native_name
+                    for joint in character.joints
+                },
+            )
+        semantic_by_native = {
+            joint.native_name: joint.semantic_name or joint.native_name
+            for joint in character.joints
+        }
+        hh.joints = [
+            generated for name, generated in self.trv.generatedX3D.items()
+            if name.startswith(_safe_name(arm_obj.name) + "_")
+            and generated.NAME() == "HAnimJoint"
+        ]
+        for joint in hh.joints:
+            joint.name = semantic_by_native.get(
+                next((
+                    native for native in semantic_by_native
+                    if _safe_name(arm_obj.name + "_" + native) == joint.DEF
+                ), ""),
+                joint.name,
+            )
 
         # Children objects (meshes parented to this armature → HAnimHumanoid.skin)
         for child in arm_obj.children:
@@ -1325,10 +1379,16 @@ class RKOrganizerBlender:
                 self._process_mesh(hh, child, context, is_root=False)
 
 
-    def _process_hanim_joint(self, x3dParent, arm_obj, bone, context, parent_head=None):
+    def _process_hanim_joint(
+        self, x3dParent, arm_obj, bone, context, parent_head=None,
+        selected_names=None, semantic_by_native=None,
+    ):
         """Recursively export an armature bone as an HAnimJoint."""
-        def_name  = _safe_name(arm_obj.name + "_" + bone.name)
-        joint_name = bone.get("rk_hanim_joint_name", bone.name)
+        joint_name = bone.get(
+            "rk_hanim_joint_name",
+            (semantic_by_native or {}).get(bone.name, bone.name),
+        )
+        def_name = _safe_name(arm_obj.name + "_" + joint_name)
 
         jnt = self.trv.processBasicNodeAddition(
             x3dParent, "children", "HAnimJoint", def_name
@@ -1359,21 +1419,15 @@ class RKOrganizerBlender:
         # HAnim joint skin-influence indices placeholder
         # (detailed deformer export would require skin weights — stubbed)
 
-        # HAnimSite nodes if option set
-        if self.rkUseHAnimSites:
-            tail_local = _AX.to_3x3() @ bone.tail_local
-            site = self.trv.processBasicNodeAddition(
-                jnt, "children", "HAnimSite", def_name + "_Site"
-            )
-            if site:
-                site.name        = joint_name + "_pt"
-                site.translation = (round(tail_local.x, 6),
-                                    round(tail_local.y, 6),
-                                    round(tail_local.z, 6))
-
         for child_bone in bone.children:
-            self._process_hanim_joint(jnt, arm_obj, child_bone, context,
-                                      parent_head=head_local)
+            if selected_names and child_bone.name not in selected_names:
+                continue
+            self._process_hanim_joint(
+                jnt, arm_obj, child_bone, context,
+                parent_head=head_local,
+                selected_names=selected_names,
+                semantic_by_native=semantic_by_native,
+            )
 
 
     # -----------------------------------------------------------------------

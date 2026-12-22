@@ -48,10 +48,14 @@ import maya.cmds as cmds
 
 def mayaMainWindow():
     mainWindowPtr = omui.MQtUtil.mainWindow()
+    if mainWindowPtr is None:
+        return None
     return wrapInstance(int(mainWindowPtr), QtWidgets.QWidget)
     
 class RKFOptsDialog(QtWidgets.QDialog):
-    def __init__(self, parent=mayaMainWindow(), dialogTitle="X3D"):
+    def __init__(self, parent=None, dialogTitle="X3D"):
+        if parent is None:
+            parent = mayaMainWindow()
         super(RKFOptsDialog, self).__init__(parent)
         
         self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowCloseButtonHint)

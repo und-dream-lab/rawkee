@@ -88,39 +88,120 @@ global proc remRKMenuItemsFM()
     callbacks -removeCallback rkOutlinerNodePopupMenu -hook "addItemsToOutlinerNodePopupMenu" -owner "RawKee";
 }
 
+// Channels under a node and its descendants that are driven by animation
+// curves ($muted = 0) or are already muted ($muted = 1).
+global proc string[] rkCharacterAnimationChannels(string $nodeName, int $muted)
+{
+    string $nodes[] = `listRelatives -allDescendents -fullPath $nodeName`;
+    $nodes[size($nodes)] = $nodeName;
+
+    string $sourceType = "animCurve*";
+    if ($muted == 1)
+    {
+        $sourceType = "mute";
+    }
+
+    string $channels[];
+    string $node;
+    for ($node in $nodes)
+    {
+        // Pairs of plugs: the channel on this node, then its source.
+        string $links[] = `listConnections -source true -destination false -connections true -plugs true $node`;
+        int $i;
+        for ($i = 0; $i + 1 < size($links); $i += 2)
+        {
+            string $sourceNode = match("^[^.]+", $links[$i + 1]);
+            string $sourceNodeType = `nodeType $sourceNode`;
+            if (gmatch($sourceNodeType, $sourceType))
+            {
+                $channels[size($channels)] = $links[$i];
+            }
+        }
+    }
+    return $channels;
+}
+
+// Mutes the animation of the selected character. A muted channel keeps the
+// value it had when it was muted.
+global proc rkMuteCharacterAnimation()
+{
+    string $selected[] = `ls -selection -long`;
+    if (size($selected) == 0)
+    {
+        warning "RawKee: select a character to mute its animation.";
+        return;
+    }
+    string $channels[] = rkCharacterAnimationChannels($selected[0], 0);
+    if (size($channels) == 0)
+    {
+        print ("// RawKee: no animation to mute under " + $selected[0] + "\n");
+        return;
+    }
+    mute $channels;
+    print ("// RawKee: muted " + size($channels) + " animated channels under " + $selected[0] + "\n");
+}
+
+global proc rkUnmuteCharacterAnimation()
+{
+    string $selected[] = `ls -selection -long`;
+    if (size($selected) == 0)
+    {
+        warning "RawKee: select a character to unmute its animation.";
+        return;
+    }
+    string $channels[] = rkCharacterAnimationChannels($selected[0], 1);
+    if (size($channels) == 0)
+    {
+        print ("// RawKee: no muted animation under " + $selected[0] + "\n");
+        return;
+    }
+    mute -disable $channels;
+    print ("// RawKee: unmuted " + size($channels) + " channels under " + $selected[0] + "\n");
+}
+
 global proc rkOutlinerNodePopupMenu(string $nodeName) {
-    if (`nodeType $nodeName` == "joint") {
+    //if (`nodeType $nodeName` == "joint") {
+    if (`nodeType $nodeName` == "transform"){
+        
         string $parents[] = `listRelatives -parent $nodeName`;
         
         int $pLen = size($parents);
         
         int $showMenu = 1;
         
-        if ($pLen > 0)
-        {
-            if (`attributeExists "x3dGroupType" $parents[0]`)
-            {
-                $xgt = `getAttr ($nodeName + ".x3dGroupType")`;
-                if ($xgt == "HAnimHumanoid" || $xgt == "CGESkin")
-                {
-                    $showMenu = 0;
-                }
-            }
-        }
-        
+        //if ($pLen > 0)
+        //{
+        //    if (`attributeExists "x3dGroupType" $parents[0]`)
+        //    {
+        //        $xgt = `getAttr ($nodeName + ".x3dGroupType")`;
+        //        if ($xgt == "HAnimHumanoid" || $xgt == "CGESkin")
+        //        {
+        //            $showMenu = 0;
+        //        }
+        //    }
+        //}
+            
         if ($showMenu == 1)
         {
             select $nodeName;
             
             menuItem -divider true;
             menuItem -label "RawKee Character Menu" -subMenu true;
-                menuItem -label "mGear" -subMenu true;
-                menuItem -label "Convert Skeleton to HAnim"
-                         -command "rkMGearSkelToHAnim";
+                //menuItem -label "mGear" -subMenu true;
+                menuItem -label "Convert Rigged Skeleton to HAnim Basic"
+                         -command "rkCovertToHAnimHumanoidBasic";
+                menuItem -divider true;
+                menuItem -label "Convert Rigged Skeleton to HAnim RawKee"
+                         -command "rkCovertToHAnimHumanoidRawKee";
                 menuItem -divider true;
                 menuItem -label "Convert Skeleton to CGESkin"
-                         -command "rkMGearSkelToCGESkin";
-                setParent -menu ..;
+                         -command "rkCovertToCGESkin";
+                menuItem -divider true;
+                menuItem -label "Mute Character Animation"
+                         -command "rkMuteCharacterAnimation";
+                menuItem -label "Unmute Character Animation"
+                         -command "rkUnmuteCharacterAnimation";
+                //setParent -menu ..;
             setParent -menu ..; // End RawKee Character Menu
         }
     }

@@ -15,6 +15,24 @@ encj: Final[int] = 2 # X3D  JSON    Encoding (*.x3dj)
 ench: Final[int] = 3 # X3D  HTML5   Encoding (*.html)
 encw: Final[int] = 4 # VRML 97      Encoding (*.wrl )
 
+# X3D DEF names cannot contain ":", so a namespaced node name such as
+# "model:Hip" is exported as "model_NAMESPACE_Hip".
+NAMESPACE_MARKER: Final[str] = "_NAMESPACE_"
+
+
+def toDEF(nodeName):
+    """Return the X3D DEF/USE form of a DCC node name."""
+    if not nodeName:
+        return nodeName
+    return nodeName.replace(":", NAMESPACE_MARKER)
+
+
+def fromDEF(defName):
+    """Return the DCC node name for an X3D DEF/USE name made by toDEF."""
+    if not defName:
+        return defName
+    return defName.replace(NAMESPACE_MARKER, ":")
+
 
 class RKSceneTraversal():
     def __init__(self):
@@ -137,7 +155,9 @@ class RKSceneTraversal():
         compNode = type(node)()
         for declaration in type(node).FIELD_DECLARATIONS():
             field_name = declaration[0]
-            if field_name in ('IS', '_parentNode', '_containerField'):
+            if field_name in (
+                'IS', '_humanoidNode', '_parentNode', '_containerField'
+            ):
                 continue
             try:
                 field_type = declaration[2]()
@@ -1115,16 +1135,18 @@ class RKSceneTraversal():
 
 
     def setAsHasBeen(self, nodeName, x3dNode):
+        nodeName = toDEF(nodeName)
         self.haveBeenNodes[nodeName] = True
         self.generatedX3D[ nodeName] = x3dNode
         
 
     def getGeneratedX3D(self, namedDEF):
-        foundNode = self.generatedX3D.get(namedDEF, None)
+        foundNode = self.generatedX3D.get(toDEF(namedDEF), None)
         return foundNode
     
 
     def getGeneratedX3DAsUsed(self, namedDEF):
+        namedDEF = toDEF(namedDEF)
         foundNode = self.generatedX3D.get(namedDEF, None)
         if foundNode:
             usedNode, x3dComps = instantiateNodeFromString(foundNode.NAME())
@@ -1136,7 +1158,7 @@ class RKSceneTraversal():
     
 
     def checkIfHasBeen(self, nodeName):
-        hasBeenExported = self.haveBeenNodes.get(nodeName, False)
+        hasBeenExported = self.haveBeenNodes.get(toDEF(nodeName), False)
             
         return hasBeenExported
     
@@ -1144,6 +1166,7 @@ class RKSceneTraversal():
     ######################################################################################################################
     #   Basic Node Functions
     def processBasicNodeAddition(self, x3dParentNode, x3dFieldName, x3dNodeType, nodeName=""):
+        nodeName = toDEF(nodeName)
         nodeTuple = instantiateNodeFromString(x3dNodeType)
         
         tNode    = nodeTuple[0]
@@ -1228,7 +1251,7 @@ class RKSceneTraversal():
 
 
     def findExisting(self, nodeDEF):
-        rNode = self.generatedX3D.get(nodeDEF, None)
+        rNode = self.generatedX3D.get(toDEF(nodeDEF), None)
         return rNode        
 
 

@@ -18,6 +18,8 @@ from rawkee4maya.maya.RKCharacterAnimationClipEditor import *
 from rawkee4maya.maya.RKHAnimHumanoidSetupEditor import *
 from rawkee4maya.maya.RKmGearSetupEditor import *
 from rawkee4maya.maya.RKMaterialXEditor import *
+from rawkee4maya.maya.RKRigDetection import print_rig_report
+from rawkee4maya.maya.RKCharacterRigService import *
 
 # From Early 2000s C++ Registered Node IDs
 from rawkee4maya.maya.nodes.x3dSound import X3DSound, X3DSoundDrawOverride
@@ -26,6 +28,89 @@ from rawkee4maya.maya.nodes.x3dSound import X3DSound, X3DSoundDrawOverride
 from rawkee4maya.maya.nodes.rkAnimPack import RKAnimPack
 
 import rawkee4maya.maya.nodes.sticker    as stk
+
+
+class RKCovertToHAnimHumanoidBasic(aom.MPxCommand):
+    kPluginCmdName = "rkCovertToHAnimHumanoidBasic"
+
+    def __init__(self):
+        aom.MPxCommand.__init__(self)
+
+    @staticmethod
+    def cmdCreator():
+        return RKCovertToHAnimHumanoidBasic()
+
+    def doIt(self, args):
+        # Implement the command functionality here
+        rigService = RKCharacterRigService()
+        try:
+            rigService.inspect()
+            result = rigService.convert(
+                "HAnimHumanoid",
+                "BASIC",
+            )
+        except Exception as error:
+            print("RawKee conversion error: {}".format(error))
+
+
+class RKCovertToHAnimHumanoidRawKee(aom.MPxCommand):
+    kPluginCmdName = "rkCovertToHAnimHumanoidRawKee"
+
+    def __init__(self):
+        aom.MPxCommand.__init__(self)
+
+    @staticmethod
+    def cmdCreator():
+        return RKCovertToHAnimHumanoidRawKee()
+
+    def doIt(self, args):
+        # Implement the command functionality here
+        rigService = RKCharacterRigService()
+        try:
+            rigService.inspect()
+            result = rigService.convert(
+                "HAnimHumanoid",
+                "RAWKEE",
+            )
+        except Exception as error:
+            print("RawKee conversion error: {}".format(error))
+
+
+class RKCovertToCGESkin(aom.MPxCommand):
+    kPluginCmdName = "rkCovertToCGESkin"
+
+    def __init__(self):
+        aom.MPxCommand.__init__(self)
+
+    @staticmethod
+    def cmdCreator():
+        return RKCovertToCGESkin()
+
+    def doIt(self, args):
+        # Implement the command functionality here
+        rigService = RKCharacterRigService()
+        try:
+            rigService.inspect()
+            result = rigService.convert(
+                "CGESkin",
+                "BASIC",
+            )
+        except Exception as error:
+            print("RawKee conversion error: {}".format(error))
+
+
+class RKPrintRigReport(aom.MPxCommand):
+    kPluginCmdName = "rkRigReport"
+
+    def __init__(self):
+        aom.MPxCommand.__init__(self)
+
+    @staticmethod
+    def cmdCreator():
+        return RKPrintRigReport()
+
+    def doIt(self, args):
+        self.setResult(print_rig_report())
 
 
 #### from rawkee4maya.nodes.X3D_Scene import X3D_Scene, RKPrimeX3DScene
@@ -265,6 +350,10 @@ class RKMGearSkelToHAnim(aom.MPxCommand):
     def doIt(self, argList):
         print("buildHAnimHumanoidFromSkeleton")
 
+        skeletalConfiguration = "BASIC"
+        if len(argList) > 0:
+            skeletalConfiguration = argList.asString(0)
+
         selectNames = cmds.ls(sl=True, long=False)
         selectPaths = cmds.ls(sl=True, long=True)
         if not selectNames:
@@ -285,9 +374,9 @@ class RKMGearSkelToHAnim(aom.MPxCommand):
         cmds.addAttr(actualName, longName="rkPoseCount", at="long", defaultValue=0)
         cmds.addAttr(actualName, longName='x3dGroupType', dataType='string', keyable=False)
         cmds.setAttr(actualName + '.x3dGroupType', "HAnimHumanoid", type='string', lock=True)
-        cmds.addAttr(actualName, longName='levelOfArticulation', shortName='LOA', attributeType='long', keyable=False, defaultValue=0, minValue=-1, maxValue=4)
+        cmds.addAttr(actualName, longName='levelOfArticulation', shortName='LOA', attributeType='long', keyable=False, defaultValue=0, minValue=-1, maxValue=5)
         cmds.addAttr(actualName, longName="skeletalConfiguration", dataType="string")
-        cmds.setAttr(actualName + '.skeletalConfiguration', "BASIC", type="string")
+        cmds.setAttr(actualName + '.skeletalConfiguration', skeletalConfiguration, type="string")
         try:
             stk.put(actualName, "x3dHAnimHumanoid.png")
         except Exception as e:
@@ -309,23 +398,25 @@ class RKMGearSkelToHAnim(aom.MPxCommand):
         srcToFullDupMap = {}
         self._buildJointMap(self.sourceRoot, dupRoot, srcToFullDupMap)
 
-        # --- 4. Freeze duplicate and push translations into offsetParentMatrix ---
-        cmds.makeIdentity(dupRoot, apply=True, t=True, r=True, s=True, n=False, pn=True, jo=True)
+        # --- 4. Freeze duplicate and push translations into offsetParentMatrix.
+        #        Only BASIC needs this; RAWKEE exports the joints' local transforms. ---
+        if skeletalConfiguration == "BASIC":
+            cmds.makeIdentity(dupRoot, apply=True, t=True, r=True, s=True, n=False, pn=True, jo=True)
 
-        dupJoints = [dupRoot]
-        dupDescs  = cmds.listRelatives(dupRoot, ad=True, type='joint', fullPath=True) or []
-        dupDescs.sort(key=lambda j: j.count('|'))
-        dupJoints.extend(dupDescs)
+            dupJoints = [dupRoot]
+            dupDescs  = cmds.listRelatives(dupRoot, ad=True, type='joint', fullPath=True) or []
+            dupDescs.sort(key=lambda j: j.count('|'))
+            dupJoints.extend(dupDescs)
 
-        for dj in dupJoints:
-            x = cmds.getAttr(dj + '.translateX')
-            y = cmds.getAttr(dj + '.translateY')
-            z = cmds.getAttr(dj + '.translateZ')
-            cmds.setAttr(dj + '.offsetParentMatrix',
-                         [1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1],
-                         type='matrix')
-            cmds.setAttr(dj + '.translate',   0.0, 0.0, 0.0, type='double3')
-            cmds.setAttr(dj + '.rotateOrder', 0)
+            for dj in dupJoints:
+                x = cmds.getAttr(dj + '.translateX')
+                y = cmds.getAttr(dj + '.translateY')
+                z = cmds.getAttr(dj + '.translateZ')
+                cmds.setAttr(dj + '.offsetParentMatrix',
+                             [1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1],
+                             type='matrix')
+                cmds.setAttr(dj + '.translate',   0.0, 0.0, 0.0, type='double3')
+                cmds.setAttr(dj + '.rotateOrder', 0)
 
         # --- 5. Add a parentConstraint from each source joint to its corresponding
         #        duplicate joint so the duplicate skeleton follows the source rig. ---
@@ -516,6 +607,7 @@ class RKMGearSkelToHAnim(aom.MPxCommand):
         cmds.reorder(self.sourceRoot.split("|")[-1], front=True)
 
         print("buildHAnimHumanoidFromSkeleton: complete.")
+        self.setResult(actualName)
 
 
     #################################################
@@ -639,8 +731,12 @@ class RKMGearSkelToHAnim(aom.MPxCommand):
         cmds.setAttr(newJoint + '.radius', rad)
         cmds.setAttr(newJoint + '.offsetParentMatrix', opm, type='matrix')
 
-        srcToDupMap[srcJoint] = newJoint
+        # Copy the Maya joint label so the export skeleton keeps it.
+        cmds.setAttr(newJoint + '.side', cmds.getAttr(srcJoint + '.side'))
+        cmds.setAttr(newJoint + '.type', cmds.getAttr(srcJoint + '.type'))
+        cmds.setAttr(newJoint + '.otherType', cmds.getAttr(srcJoint + '.otherType') or "", type='string')
 
+        srcToDupMap[srcJoint] = newJoint
         children = cmds.listRelatives(srcJoint, children=True, type='joint', fullPath=True) or []
         for child in children:
             self._createJointHierarchyUnderParent(child, newJoint, srcToDupMap)
@@ -1680,9 +1776,15 @@ def runRawKeeInitializer(plugin):
     '''
     ##################################
     try:
+        #Character Functions
+        pluginFn.registerCommand(RKCovertToHAnimHumanoidBasic.kPluginCmdName, RKCovertToHAnimHumanoidBasic.cmdCreator)
+        pluginFn.registerCommand(RKCovertToHAnimHumanoidRawKee.kPluginCmdName, RKCovertToHAnimHumanoidRawKee.cmdCreator)
+        pluginFn.registerCommand(RKCovertToCGESkin.kPluginCmdName, RKCovertToCGESkin.cmdCreator)
+
         # mGear Character Functions
         pluginFn.registerCommand(RKMGearSkelToHAnim.kPluginCmdName, RKMGearSkelToHAnim.cmdCreator)
         pluginFn.registerCommand(RKMGearSkelToCGESkin.kPluginCmdName, RKMGearSkelToCGESkin.cmdCreator)
+        pluginFn.registerCommand(RKPrintRigReport.kPluginCmdName, RKPrintRigReport.cmdCreator)
         
         #pluginFn.registerCommand(        RKServer.kPluginCmdName,         RKServer.cmdCreator)
         #pluginFn.registerCommand(          RKAddX3DSound.kPluginCmdName,     RKAddX3DSound.cmdCreator)
@@ -1845,6 +1947,27 @@ def uninitializePlugin(plugin):
     DEREGISTERING Custom RawKee Commands
     '''
     ##################################
+    try:
+        pluginFn.deregisterCommand(RKCovertToHAnimHumanoidBasic.kPluginCmdName)
+    except Exception as e:
+        sys.stderr.write("RKCovertToHAnimHumanoidBasic failed to deregister")
+        print(f"Exception Type: {type(e).__name__}")
+        print(f"Exception Message: {e}")
+
+    try:
+        pluginFn.deregisterCommand(RKCovertToHAnimHumanoidRawKee.kPluginCmdName)
+    except Exception as e:
+        sys.stderr.write("RKCovertToHAnimHumanoidRawKee failed to deregister")
+        print(f"Exception Type: {type(e).__name__}")
+        print(f"Exception Message: {e}")
+
+    try:
+        pluginFn.deregisterCommand(RKCovertToCGESkin.kPluginCmdName)
+    except Exception as e:
+        sys.stderr.write("RKCovertToCGESkin failed to deregister")
+        print(f"Exception Type: {type(e).__name__}")
+        print(f"Exception Message: {e}")
+
     try:
         pluginFn.deregisterCommand(RKSetBindPose.kPluginCmdName)
     except:
@@ -2186,6 +2309,13 @@ def uninitializePlugin(plugin):
         pluginFn.deregisterCommand(   RKShowHelpWiki.kPluginCmdName)
     except Exception as e:
         sys.stderr.write("RKShowHelpWiki - Failed to unregister a plugin command.\n")
+        print(f"Exception Type: {type(e).__name__}")
+        print(f"Exception Message: {e}")
+
+    try:
+        pluginFn.deregisterCommand(RKPrintRigReport.kPluginCmdName)
+    except Exception as e:
+        sys.stderr.write("RKPrintRigReport - Failed to unregister a plugin command.\n")
         print(f"Exception Type: {type(e).__name__}")
         print(f"Exception Message: {e}")
 

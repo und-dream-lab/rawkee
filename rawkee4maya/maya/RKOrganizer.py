@@ -12,9 +12,11 @@ import ufe
 import rawkee4maya.maya.RKufe as rkufe
 
 from rawkee4maya.maya.RKInterfaces   import RKInterfaces
-from rawkee.io.RKSceneTraversal      import RKSceneTraversal
+from rawkee.io.RKSceneTraversal      import RKSceneTraversal, toDEF, fromDEF
 from rawkee.tools.RKTools            import RKTools
 from rawkee.io.RKExportContract import ExportOptions
+from rawkee.io.RKCharacterProjection import project_character
+from rawkee4maya.maya.RKRigDetection import default_registry
 
 # Pushed Material Export into RKMaterials.py
 import rawkee4maya.maya.RKMaterials as rkMat
@@ -65,6 +67,8 @@ class RKOrganizer():
         self.rkSkelConf = {}
         
         self.allMeshMappings = {}
+        self.rkCharacterProjections = {}
+        self.rkCharacterSemanticJoints = {}
         
 
 
@@ -644,7 +648,10 @@ class RKOrganizer():
                 cFrame += kfs
                 if cFrame > tsof:
                     cFrame = tsof
-                fraction = (cFrame - tsaf) / frameDistance
+                fraction = (
+                    (cFrame - tsaf) / frameDistance
+                    if frameDistance else 0.0
+                )
 
             if rkAPType == 2:
                 moNode  = animPackage[1]
@@ -652,10 +659,11 @@ class RKOrganizer():
 
                 moNode.channels = ""
                 for j in range(len(mop.joints)):
+                    jointName = fromDEF(mop.joints[j].USE)
                     mList = aom.MSelectionList()
-                    mList.add(mop.joints[j].USE)
-                    trsKey = apNode.name() + "." + mop.joints[j].USE + ".translate"
-                    rotKey = apNode.name() + "." + mop.joints[j].USE + ".rotate"
+                    mList.add(jointName)
+                    trsKey = apNode.name() + "." + jointName + ".translate"
+                    rotKey = apNode.name() + "." + jointName + ".rotate"
                     jPath = mList.getDagPath(0)
                     
                     fValues = 0
@@ -678,7 +686,14 @@ class RKOrganizer():
                         moNode.channelsEnabled.append(True)
                         defNode = self.trv.findExisting(mop.joints[j].USE)
                         if defNode is not None:
-                            moNode.joints = moNode.joints + defNode.name + " "
+                            semantic = self.semanticJointName(
+                                mop.DEF, jointName
+                            )
+                            moNode.joints = (
+                                moNode.joints
+                                + (semantic or defNode.name)
+                                + " "
+                            )
                         
                 moNode.channels = moNode.channels.strip()
                 moNode.joints   = moNode.joints.strip()
@@ -687,17 +702,31 @@ class RKOrganizer():
                     cmds.currentTime(step)
                 
                     for j in range(len(mop.joints)):
+                        jointName = fromDEF(mop.joints[j].USE)
                         mList = aom.MSelectionList()
-                        mList.add(mop.joints[j].USE)
+                        mList.add(jointName)
                         jPath = mList.getDagPath(0)
-                        trsKey = apNode.name() + "." + mop.joints[j].USE + ".translate"
-                        rotKey = apNode.name() + "." + mop.joints[j].USE + ".rotate"
+                        trsKey = apNode.name() + "." + jointName + ".translate"
+                        rotKey = apNode.name() + "." + jointName + ".rotate"
 
                         # Current Local Matrix
                         clm   = jPath.inclusiveMatrix() * jPath.exclusiveMatrix().inverse()
                         
                         # Bound Local Matrix
-                        blm   = self.rkBindPose[mop.joints[j].USE]
+                        binding_key = next((
+                            key for key in self.rkBindPose
+                            if self.shortNodeName(key)
+                            == self.shortNodeName(jointName)
+                        ), None)
+                        if binding_key is None:
+                            blm = clm
+                        elif isinstance(self.rkBindPose[binding_key], tuple):
+                            blm = (
+                                self.rkBindPose[binding_key][0]
+                                * self.rkBindPose[binding_key][1].inverse()
+                            )
+                        else:
+                            blm = self.rkBindPose[binding_key]
                         
                         # Animation Data
                         deltaMatrix = clm * blm.inverse()
@@ -707,11 +736,15 @@ class RKOrganizer():
 
                         if self.rkMotions.get(trsKey, False) == True:
                             tv  = self.rkint.getSFVec3f(transMatrix.translation(aom.MSpace.kTransform))
-                            moNode.values.append((tv[0], tv[1], tv[2]))
+                            moNode.values.extend((tv[0], tv[1], tv[2]))
                         
                         if self.rkMotions.get(rotKey, False) == True:
                             rv  = transMatrix.rotation(aom.MSpace.kTransform).asEulerRotation()#.reorder(aom.MEulerRotation.kZYX)
-                            moNode.values.append( (math.degrees(rv.z),math.degrees(rv.y),math.degrees(rv.x)) )
+                            moNode.values.extend((
+                                math.degrees(rv.z),
+                                math.degrees(rv.y),
+                                math.degrees(rv.x),
+                            ))
                             
             else:
                 # Else AudioClip, MovieTexture, TimeSensor
@@ -855,7 +888,41 @@ class RKOrganizer():
         self.animation.clear()
 
 
-    def getWorldPoseMatrixForJoint(self, jNode, poseName="rkEPose"):
+    def restoreDefaultExportPose(self, containerName):
+        """Put the character in the default export pose recorded on its
+        container, so the static export data is taken from that pose."""
+        poses = (
+            cmds.listConnections(
+                containerName + ".rkDefaultExportPose",
+                source=True, destination=False,
+            ) or []
+            if cmds.attributeQuery(
+                "rkDefaultExportPose", node=containerName, exists=True
+            ) else []
+        )
+        if not poses:
+            print("RawKee Default Export Pose HAS NOT been set for " + containerName + "!")
+            return
+        pose = poses[0]
+        if cmds.nodeType(pose) == "dagPose":
+            cmds.dagPose(pose, restore=True)
+            self.bPoseStore.append(pose)
+        else:
+            # Control-based poses (mGear) store plug values, not a dagPose.
+            values = json.loads(cmds.getAttr(pose + ".rkPoseValues") or "{}")
+            for plug, value in values.items():
+                if "." in plug and cmds.objExists(plug):
+                    try:
+                        cmds.setAttr(
+                            plug,
+                            *(value if isinstance(value, (list, tuple)) else [value])
+                        )
+                    except RuntimeError:
+                        pass
+        print("RawKee Default Export Pose WAS FOUND: " + pose)
+
+
+    def getWorldPoseMatrixForJoint(self, jNode, poseName):
         cPlugs = cmds.listConnections(poseName + '.members', plugs=True, c=True, s=False, d=True)
 
         # Joint Index in the pose
@@ -1461,6 +1528,13 @@ class RKOrganizer():
                 humanoid.loa = cmds.getAttr(hName + ".LOA")
             except:
                 humanoid.loa = -1
+
+            projection = self.prepareCharacterProjection(hName)
+            if projection:
+                humanoid.joints = list(humanoid.joints)
+                humanoid.sites = list(projection.humanoid.sites)
+                for warning in projection.warnings:
+                    self.cMessage("Character projection: {}".format(warning))
                 
             
             # 'sm' is a list of mesh nodes used for the skin of this HAnimHumanoid
@@ -1726,7 +1800,7 @@ class RKOrganizer():
                             setFieldValue += "rotation"
                             
                     self.generateRoutes(bna.DEF, 'fraction_changed', bni.DEF,     'set_fraction', x3dParent, cField)
-                    self.generateRoutes(bni.DEF, 'value_changed',    attrParts[0], setFieldValue, x3dParent, cField)
+                    self.generateRoutes(bni.DEF, 'value_changed',    toDEF(attrParts[0]), setFieldValue, x3dParent, cField)
                     
             ###### cmds.currentTime(preFrame)
 
@@ -1786,10 +1860,18 @@ class RKOrganizer():
             
             trsJoints = []
             rotJoints = []
-            moeNodes  = cmds.listConnections(moNode.name() + ".message", et=True, d=True,         t='expression')
+            moeNodes  = cmds.listConnections(
+                moNode.name() + ".message",
+                et=True, d=True, t='expression'
+            ) or []
             
             for mexp in moeNodes:
-                retList = cmds.listConnections( mexp +  ".receivedData", et=True, s=True, p=True, t="joint"     )
+                retList = cmds.listConnections(
+                    mexp + ".receivedData",
+                    et=True, s=True, p=True, t="joint"
+                ) or []
+                if not retList:
+                    continue
                 if ".translate" in retList[0] or ".rotate" in retList[0]:
                     aniKey = moNode.name() + "." + retList[0]
                     self.rkMotions[aniKey] = True
@@ -1809,6 +1891,14 @@ class RKOrganizer():
         for j in range(moNode.jLen):
             
             hAnimJointName = ""
+            if cmds.attributeQuery(
+                "rkHAnimJointName",
+                node=jNode.name(),
+                exists=True,
+            ):
+                hAnimJointName = cmds.getAttr(
+                    jNode.name() + ".rkHAnimJointName"
+                ) or ""
             
             sideVal = cmds.getAttr(moNode.jvName[j] + ".side")
             if moNode.loa == -1:
@@ -2048,18 +2138,18 @@ class RKOrganizer():
         smlist = aom.MSelectionList()
         smlist.add(mNode.name())
         mpath = smlist.getDagPath(0)
-        compIDs   = [m for m in range(mNode.numVertices)]
+        compIDs = [m for m in range(mNode.numVertices)]
         if self.rkIsTriangles == True:
             compIDs.clear()
             mpIter = aom.MItMeshPolygon(aom.MDagPath.getAPathTo(mNode.object()))
             while not mpIter.isDone():
-                mptsa, mia = mpIter.getTriangles(space=sType)
+                mptsa, mia = mpIter.getTriangles(space=aom.MSpace.kObject)
                 compIDs += list(mia)
                 mpIter.next()
-        compLen = len(compIDs)
+        source_ids = list(dict.fromkeys(compIDs))
         singleFn  = aom.MFnSingleIndexedComponent()
         shapeComp = singleFn.create(aom.MFn.kMeshVertComponent)
-        singleFn.addElements(compIDs)
+        singleFn.addElements(source_ids)
         
         ######################################################
         # Get a list of skin clusters that affect this MFnMesh
@@ -2074,8 +2164,8 @@ class RKOrganizer():
         # Vertex in the Mesh ndoe.
         #rkWeightSort = [[] for _ in range(mNode.numVertices)]
         #rkJointSort  = [[] for _ in range(mNode.numVertices)]
-        rkWeightSort = [[] for _ in range(compLen)]
-        rkJointSort  = [[] for _ in range(compLen)]
+        source_weights = [[] for _ in source_ids]
+        source_joints = [[] for _ in source_ids]
         
         for skc in skClusters:
             #wMethod     = skc.findPlug("skinningMethod", False).asInt()
@@ -2091,13 +2181,26 @@ class RKOrganizer():
             for value in meshWeights:
                 mWeights.append(float(value))
                 
-            wSort = [mWeights  [i:i + numInf] for i in range(0, len(mWeights), numInf)]
+            wSort = [
+                mWeights[i:i + numInf]
+                for i in range(0, len(mWeights), numInf)
+            ]
             
 #            for wIdx in range(mNode.numVertices):
-            for wIdx in range(compLen):
+            for wIdx in range(len(source_ids)):
                 for fIdx in range(numInf):
-                    rkWeightSort[wIdx].append(wSort[wIdx][fIdx])
-                    rkJointSort[ wIdx].append(jNames[fIdx])
+                    source_weights[wIdx].append(wSort[wIdx][fIdx])
+                    source_joints[wIdx].append(jNames[fIdx])
+
+        source_index = {
+            vertex: index for index, vertex in enumerate(source_ids)
+        }
+        rkWeightSort = [
+            source_weights[source_index[vertex]] for vertex in compIDs
+        ]
+        rkJointSort = [
+            source_joints[source_index[vertex]] for vertex in compIDs
+        ]
 
         x3dShape.rkWeightsData = rkWeightSort
         x3dShape.rkJointsData  = rkJointSort
@@ -2107,18 +2210,19 @@ class RKOrganizer():
         smlist = aom.MSelectionList()
         smlist.add(mNode.name())
         mpath = smlist.getDagPath(0)
-        comp_ids   = [m for m in range(mNode.numVertices)]
+        comp_ids = [m for m in range(mNode.numVertices)]
         if self.rkIsTriangles == True:
             comp_ids.clear()
             mpIter = aom.MItMeshPolygon(aom.MDagPath.getAPathTo(mNode.object()))
             while not mpIter.isDone():
-                mptsa, mia = mpIter.getTriangles(space=sType)
+                mptsa, mia = mpIter.getTriangles(space=aom.MSpace.kObject)
                 comp_ids += list(mia)
                 mpIter.next()
         compLen = len(comp_ids)
+        source_ids = [m for m in range(mNode.numVertices)]
         single_fn  = aom.MFnSingleIndexedComponent()
         shape_comp = single_fn.create(aom.MFn.kMeshVertComponent)
-        single_fn.addElements(comp_ids)
+        single_fn.addElements(source_ids)
         
         print("Looking for skin clusters for " + mNode.name())
         skClusters = []
@@ -2135,7 +2239,7 @@ class RKOrganizer():
             meshWeights = []
             numInf      = 0
             #nVtx = mNode.numVertices
-            nVtx = compLen
+            nVtx = len(source_ids)
 
             if wMethod == 0:
                 meshWeights, numInf = skClusters[0].getWeights(     mpath, shape_comp)
@@ -2164,10 +2268,14 @@ class RKOrganizer():
                     x3dJoint = self.trv.getGeneratedX3D(dPaths[l].partialPathName())
                     
                     jWeights = lWeights[l]
-                    for vIdx in range(nVtx):
-                        if jWeights[vIdx] > 0:
-                            x3dJoint.skinCoordIndex.append(vIdx + wio[mIdx])
-                            x3dJoint.skinCoordWeight.append(jWeights[vIdx])
+                    for output_idx, source_idx in enumerate(comp_ids):
+                        if jWeights[source_idx] > 0:
+                            x3dJoint.skinCoordIndex.append(
+                                output_idx + wio[mIdx]
+                            )
+                            x3dJoint.skinCoordWeight.append(
+                                jWeights[source_idx]
+                            )
             except Exception as e:
                 print(mNode.name() + ", numInf: " + str(numInf) + ", dPaths len: " + str(len(dPaths)) + ", lWeights len: " + str(len(lWeights)))
                 print(f"Exception Type: {type(e).__name__}")
@@ -2179,19 +2287,9 @@ class RKOrganizer():
     
     def processCGESkin(self, cgeNode, x3dPF, skinSpaceMatrix=aom.MMatrix()):
         
-        #Setup Skin Node DEF value.
-        skinName = "CGESkin"
-        skNameInt = 0
-        skinDEF = skinName + "_" + str(skNameInt)
-        skNameExists = True
-        while skNameExists == True:
-            skNameExists = self.trv.checkIfHasBeen(skinDEF) #cmds.objExists(skinDEF)
-            if skNameExists == True:
-                skNameInt += 1
-                skinDEF = skinName + "_" + str(skNameInt)
-
-        bna = self.trv.processBasicNodeAddition(x3dPF[0], x3dPF[1], "CGESkin", skinDEF)
+        bna = self.trv.processBasicNodeAddition(x3dPF[0], x3dPF[1], "CGESkin", cgeNode.name())
         if bna:
+            self.prepareCharacterProjection(cgeNode.name())
             #################################################
             # List holding all Mesh node objects influenced
             # by this skeleton
@@ -2202,8 +2300,13 @@ class RKOrganizer():
             # this skeleton
             allJoints = []
             
-            children = cmds.listRelatives(cgeNode.name(), children=True, type="joint", fullPath=True)
-            rootNodeName = children[0] if children else None
+            children = cmds.listRelatives(
+                cgeNode.name(), children=True, type="joint", fullPath=True
+            )
+            if cgeNode.typeName == "joint":
+                rootNodeName = cgeNode.name()
+            else:
+                rootNodeName = children[0] if children else None
             
             if rootNodeName:
                 rList = aom.MSelectionList()
@@ -2234,7 +2337,7 @@ class RKOrganizer():
                 print("Mesh Collector Length: " + str(cRange))
                 for i in range(cRange):
                     try:
-                        mcMesh = mCollector.get(bna.shapes[i].DEF, None)
+                        mcMesh = mCollector.get(fromDEF(bna.shapes[i].DEF), None)
                         if mcMesh:
                             self.populateCGEWeightInformation(mcMesh, bna.shapes[i], allJoints)
                         else:
@@ -2243,7 +2346,64 @@ class RKOrganizer():
                         print(f"Exception Type: {type(e).__name__}")
                         print(f"Exception Message: {e}")                            
 
+                allJoints = self.orderProjectedJoints(cgeNode.name(), allJoints)
                 self.populateCGEInverseBindMatrices(bna, allJoints, ssm=skinSpaceMatrix)
+
+
+    def prepareCharacterProjection(self, node_name):
+        projection_key = toDEF(node_name)
+        if projection_key in self.rkCharacterProjections:
+            return self.rkCharacterProjections[projection_key]
+        registry = default_registry()
+        report = registry.detect([node_name])
+        if report.selected.status.value in ("unsupported", "ambiguous"):
+            raise ValueError(
+                "Cannot export character '{}': {}.".format(
+                    node_name, ", ".join(report.selected.warnings)
+                )
+            )
+        character = registry.describe([node_name], report)
+        projection = project_character(character)
+        self.rkCharacterProjections[projection_key] = projection
+        self.rkCharacterSemanticJoints[projection_key] = {
+            joint.native_name: joint.semantic_name
+            for joint in character.joints
+        }
+        return projection
+
+
+    def orderProjectedJoints(self, node_name, joint_names):
+        projection = self.rkCharacterProjections.get(toDEF(node_name))
+        if not projection:
+            return joint_names
+        projected = [
+            joint.name
+            for joint in projection.humanoid.joints
+        ]
+        rank = {name: index for index, name in enumerate(projected)}
+        return sorted(
+            joint_names,
+            key=lambda name: rank.get(
+                self.semanticJointName(node_name, name),
+                len(projected),
+            ),
+        )
+
+
+    def semanticJointName(self, character_name, joint_name):
+        mapping = self.rkCharacterSemanticJoints.get(toDEF(character_name), {})
+        for native_name, semantic_name in mapping.items():
+            if (
+                native_name == joint_name
+                or self.shortNodeName(native_name) == self.shortNodeName(joint_name)
+            ):
+                return semantic_name
+        return ""
+
+
+    @staticmethod
+    def shortNodeName(node_name):
+        return str(node_name).rsplit("|", 1)[-1].rsplit(":", 1)[-1]
 
 
     def populateCGEInverseBindMatrices(self, x3dSkin, allJoints, ssm=aom.MMatrix()):
@@ -2272,13 +2432,12 @@ class RKOrganizer():
 
     def populateCGEWeightInformation(self, mesh, shape, allJoints):
         # (meshWeights, numInf, jNames)
-        points = mesh.getFloatPoints()
-        pLen   = mesh.numVertices
+        pointWeights = shape.rkWeightsData
+        pLen = len(pointWeights)
 
         #####################################################
         # Making a list of lists of the length that equals 
         # the total number vertices.
-        pointWeights = shape.rkWeightsData#[[] for _ in range(pLen)]
         influJoints  = [[] for _ in range(pLen)]
         
         lwd = len(shape.rkJointsData)
@@ -2293,8 +2452,15 @@ class RKOrganizer():
                 
         for l in range(pLen):#444444
             
-            comboSort = sorted(zip(pointWeights[l], influJoints[l]), key=lambda x: x[0], reverse=True)
-            pointWeights[l], influJoints[l] = zip(*comboSort)
+            comboSort = sorted(
+                zip(pointWeights[l], influJoints[l]),
+                key=lambda item: item[0],
+                reverse=True,
+            )
+            if comboSort:
+                pointWeights[l], influJoints[l] = zip(*comboSort)
+            else:
+                pointWeights[l], influJoints[l] = (), ()
             
             #print("weights len: " + str(len(pointWeights[l])))
             #print("joints len: " + str(len(influJoints[l])))
@@ -2319,7 +2485,7 @@ class RKOrganizer():
             tWg  = wg[:aLimit]
             tJt  = jt[:aLimit]
             wVal = 1.0 - sum(tWg)
-            avg  = wVal / aLimit
+            avg = wVal / aLimit if aLimit else 0.0
             
             if wVal < 1.0 and wVal > 0.0:
                 tList = list(tWg)                
@@ -2581,34 +2747,49 @@ class RKOrganizer():
             hAnimJointName = ""
             
             sideVal = cmds.getAttr(jNode.name() + ".side")
-            if x3dHumanoid.loa == -1:
+            if not hAnimJointName and x3dHumanoid.loa == -1:
                 if sideVal == 0:
                     hAnimJointName += "Center_"
                 elif sideVal == 1:
                     hAnimJointName += "Left_"
                 elif sideVal == 2:
                     hAnimJointName += "Right_"
-            elif x3dHumanoid.loa > 0:
+            elif not hAnimJointName and x3dHumanoid.loa > 0:
                 if sideVal == 1:
                     hAnimJointName += "l_"
                 if sideVal == 2:
                     hAnimJointName += "r_"
 
             nType = cmds.getAttr(jNode.name() + ".type")
+            if hAnimJointName:
+                bna.name = hAnimJointName
+                nType = -1
             if nType == 18:
                 otherType = cmds.getAttr(jNode.name() + ".otherType")
                 if otherType == "":
                      hAnimJointName += jNode.name()
-                else:
+                elif nType != -1:
                      hAnimJointName += otherType
+            elif nType == -1:
+                # A side prefix was already added; there is no joint type
+                # to look up for it, so name the joint after its Maya node.
+                hAnimJointName += jNode.name()
+                bna.name = hAnimJointName
             else:
                 nameType = self.getJointType(str(nType))
                 if nameType == "":
                      hAnimJointName += jNode.name()
                 else:
                      hAnimJointName += nameType
-            
-            bna.name = hAnimJointName
+
+            semantic_name = self.semanticJointName(
+                x3dHumanoid.DEF, jNode.fullPathName()
+            )
+            if semantic_name:
+                hAnimJointName = semantic_name
+                bna.name = semantic_name
+            if not bna.name:
+                bna.name = hAnimJointName
 
             #Search for influenced Meshes
             self.getMeshFromJoint(jNode, sk)
@@ -2724,26 +2905,14 @@ class RKOrganizer():
                     print("Process as Transform " + dagNode.name())
                     
                 if x3dType == "HAnimHumanoid":
-                    if cmds.objExists("rkEPose"):
-                        #cmds.currentTime(0)
-                        cmds.dagPose( "rkEPose", restore=True )
-                        self.bPoseStore.append("rkEPose")
-                        print("RawKee Export Bind Pose WAS FOUND!")
-                    else:
-                        print("RawKee Export Bind Pose HAS NOT been set!")
+                    self.restoreDefaultExportPose(dagNode.name())
                             
                     hhList = aom.MSelectionList()
                     hhList.add(dagNode.name())
                     dnPath = hhList.getDagPath(0)
                     self.processHAnimHumanoid(dagNode, x3dPF, skinSpaceMatrix=dnPath.exclusiveMatrix())
                 elif x3dType == "CGESkin":
-                    if cmds.objExists("rkEPose"):
-                        #cmds.currentTime(0)
-                        cmds.dagPose( "rkEPose", restore=True )
-                        self.bPoseStore.append("rkEPose")
-                        print("RawKee Export Bind Pose WAS FOUND!")
-                    else:
-                        print("RawKee Export Bind Pose HAS NOT been set!")
+                    self.restoreDefaultExportPose(dagNode.name())
 
                     #x3dPF = [self.getX3DParent(dagNode, x3dParentDEF), cField]
                     #self.processCGESkin(dagNode, x3dPF)#, skinSpaceMatrix=ssn)
@@ -2818,16 +2987,6 @@ class RKOrganizer():
                 #    self.processSingleRKAnimPack(x3dParentDEF, dagNode, cField)
                     
                 elif dagNode.typeName == "joint":
-                    #if cmds.objExists("rkEPose"):
-                    #    #cmds.currentTime(0)
-                    #    cmds.dagPose( "rkEPose", restore=True )
-                    #    self.bPoseStore.append("rkEPose")
-                    #    print("RawKee Export Bind Pose WAS FOUND!")
-                    #else:
-                    #    print("RawKee Export Bind Pose HAS NOT been set!")
-                    #
-                    #x3dPF = [self.getX3DParent(dagNode, x3dParentDEF), cField]
-                    #self.processCGESkin(dagNode, x3dPF)#, skinSpaceMatrix=ssn)
                     pass
                         
             else:
@@ -2947,7 +3106,7 @@ class RKOrganizer():
                     if ssNode.typeName == "blinn":
                         nodeEnv = {}
                         
-                        envIter = aom.MItDependencyGraph(ssNode, rkfn.kInvalid, aom.MItDependencyGraph.kUpstream, aom.MItDependencyGraph.kDepthFirst, aom.MItDependencyGraph.kNodeLevel)
+                        envIter = aom.MItDependencyGraph(ssNode.object(), rkfn.kInvalid, aom.MItDependencyGraph.kUpstream, aom.MItDependencyGraph.kDepthFirst, aom.MItDependencyGraph.kNodeLevel)
                         
                         while not envIter.isDone():
                             envCheck = aom.MFnDependencyNode(envIter.currentNode())
@@ -2957,7 +3116,7 @@ class RKOrganizer():
                                 envLightingGroups[str(idx)] = nodeEnv
                                 break
                                 
-                            textIter.next()
+                            envIter.next()
 
         for idx in range(shLen):
             shapeName = supMeshName

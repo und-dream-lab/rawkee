@@ -2909,6 +2909,7 @@ class RKSceneEditor(QMainWindow):
         scene = getattr(self._x3dObj, 'Scene', None)
         if scene is None:
             return
+        self._ensure_editor_defs(scene.children)
         # Script nodes with UDFs must be loaded from file; SAI cannot declare fields
         if self._scene_has_script_udfs(scene):
             self._sync_xite_via_file()
@@ -2981,6 +2982,9 @@ class RKSceneEditor(QMainWindow):
         """Sync X_ITE by writing the current scene to a temp file and loading via URL."""
         import io, time as _time
         from rawkee.io.RKSceneTraversal import RKSceneTraversal as _Trv
+        scene = getattr(self._x3dObj, 'Scene', None)
+        if scene is not None:
+            self._ensure_editor_defs(scene.children)
         buf = io.StringIO()
         trv = _Trv()
         trv.collectProfileFromScene(self._x3dObj)
@@ -2992,18 +2996,28 @@ class RKSceneEditor(QMainWindow):
         with open(temp_path, 'w', encoding='utf-8') as f:
             f.write(xml)
         url = self._local_url(temp_path) + f'?t={int(_time.time() * 1000)}'
-        js = (
-            f'(async function(){{'  
-            f'  try {{'  
-            f'    var b=document.querySelector("x3d-canvas").browser;'  
-            f'    await b.loadURL(new X3D.MFString({json.dumps(url)}));'  
-            f'  }} catch(e){{console.log("RK loadURL: "+e);}}'  
-            f'}})();'
-        )
+        js = self._file_load_js(url)
         self.browser.page().runJavaScript(js)
-        self._node_def_map.clear()
-        self._auto_def_counter = 0
         QTimer.singleShot(600, self._bind_first_nodes)
+
+    @staticmethod
+    def _file_load_js(url):
+        """Build a cache-safe asynchronous X_ITE replacement-scene load."""
+        url_json = json.dumps(url)
+        return (
+            '(async function(){'
+            '  RK.resetReady();'
+            '  try {'
+            '    var b=document.querySelector("x3d-canvas").browser;'
+            f'    await b.loadURL(new X3D.MFString({url_json}));'
+            '  } catch(e) {'
+            '    console.log("RK loadURL: "+e);'
+            '  } finally {'
+            '    RK.invalidate();'
+            '    RK._onSceneReady();'
+            '  }'
+            '})();'
+        )
 
     def _collect_sai_cmds(self, nodes, parent_def, field_name, cmds, deferred_uses):
         """Recursively emit RK.addNode() calls for a list of X3D Python nodes."""
@@ -3075,6 +3089,84 @@ class RKSceneEditor(QMainWindow):
                 if type_name == 'Script' and cf_name == 'field':
                     continue
                 self._collect_sai_cmds(cf_nodes, def_ or None, cf_name, cmds, deferred_uses)
+
+    def _ensure_editor_defs(self, nodes, visited=None, used_defs=None):
+        """Assign persistent synthetic DEFs to unnamed nodes for every sync mode."""
+        if visited is None:
+            visited = set()
+        if used_defs is None:
+            used_defs = self._collect_existing_defs(nodes)
+        for node in nodes or []:
+            if node is None or id(node) in visited:
+                continue
+            visited.add(id(node))
+            node_type = type(node)
+            type_name = (
+                node_type.NAME() if hasattr(node_type, "NAME")
+                else node_type.__name__
+            )
+            if type_name not in ("ROUTE", "Scene", "X3D", "field"):
+                def_ = getattr(node, "DEF", "") or ""
+                use_ = getattr(node, "USE", "") or ""
+                if not def_ and not use_:
+                    while True:
+                        candidate = "__rk_{}__".format(self._auto_def_counter)
+                        self._auto_def_counter += 1
+                        if candidate not in used_defs:
+                            break
+                    node.DEF = candidate
+                    used_defs.add(candidate)
+                    self._node_def_map[id(node)] = candidate
+                elif def_:
+                    used_defs.add(def_)
+
+            if not hasattr(node_type, "FIELD_DECLARATIONS"):
+                continue
+            for declaration in node_type.FIELD_DECLARATIONS():
+                field_name = declaration[0]
+                if field_name in self._SKIP_FIELDS:
+                    continue
+                try:
+                    field_type = declaration[2]()
+                except Exception:
+                    continue
+                if field_type not in ("SFNode", "MFNode"):
+                    continue
+                try:
+                    value = getattr(node, field_name, None)
+                except Exception:
+                    continue
+                children = value if isinstance(value, list) else ([value] if value else [])
+                self._ensure_editor_defs(children, visited, used_defs)
+
+    @classmethod
+    def _collect_existing_defs(cls, nodes, visited=None, defs=None):
+        """Collect real DEF names so generated identifiers cannot collide."""
+        if visited is None:
+            visited = set()
+        if defs is None:
+            defs = set()
+        for node in nodes or []:
+            if node is None or id(node) in visited:
+                continue
+            visited.add(id(node))
+            def_ = getattr(node, "DEF", "") or ""
+            if def_:
+                defs.add(def_)
+            if not hasattr(type(node), "FIELD_DECLARATIONS"):
+                continue
+            for declaration in type(node).FIELD_DECLARATIONS():
+                if declaration[0] in ("_parentNode", "_containerField", "IS"):
+                    continue
+                try:
+                    if declaration[2]() not in ("SFNode", "MFNode"):
+                        continue
+                    value = getattr(node, declaration[0], None)
+                except Exception:
+                    continue
+                children = value if isinstance(value, list) else ([value] if value else [])
+                cls._collect_existing_defs(children, visited, defs)
+        return defs
 
     def _collect_routes(self, node, cmds):
         """Emit RK.addRoute() for any ROUTE objects found in this node's children."""

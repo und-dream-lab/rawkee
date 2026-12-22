@@ -665,6 +665,34 @@ class RKASRestoreClipBoard(aom.MPxCommand):
             cmds.sysFile(cbFileBk, copy=cbFile)
 
 
+# Advanced Skeleton windows and controls opened while converting a rig
+_AS_UI_WINDOWS = ("asSelectorbiped", "asSelectorface", "AdvancedSkeletonWindow")
+_AS_UI_CONTROLS = ("AdvancedSkeletonDockControl", "asWorkspaceControl")
+
+
+def _advanced_skeleton_ui_open():
+    """Return the names of the Advanced Skeleton UI elements now open."""
+    isOpen = [
+        name for name in _AS_UI_WINDOWS
+        if cmds.window(name, exists=True)
+    ]
+    isOpen.extend(
+        name for name in _AS_UI_CONTROLS
+        if cmds.control(name, query=True, exists=True)
+    )
+    return isOpen
+
+
+def _close_advanced_skeleton_ui(openBefore):
+    """Close the Advanced Skeleton UI elements that were not open before."""
+    for name in _AS_UI_WINDOWS:
+        if name not in openBefore and cmds.window(name, exists=True):
+            cmds.deleteUI(name, window=True)
+    for name in _AS_UI_CONTROLS:
+        if name not in openBefore and cmds.control(name, query=True, exists=True):
+            cmds.deleteUI(name, control=True)
+
+
 # Creating the MEL Command for Adding Advanced Skeleton compatibility to RawKee
 class RKAdvancedSkeleton(aom.MPxCommand):
     kPluginCmdName = "rkAdvancedSkeleton"
@@ -681,18 +709,62 @@ class RKAdvancedSkeleton(aom.MPxCommand):
     #cmds.addAttr(haName, longName="skeletalConfiguration", dataType="string")
     #cmds.setAttr(haName + ".skeletalConfiguration", "CUSTOM", type="string")
     def doIt(self, args):
-        mel.eval('AdvancedSkeleton')
-        mel.eval('asGoToBuildPose bodySetup')
-        mel.eval('asGoToBuildPose faceSetup')
-        mel.eval('asCustomOrientJointsCreate()')
-        haName = mel.eval('group -n HAnimHumanoid_01 GameSkeletonRoot_M')
-        cmds.setAttr( "GameSkeletonRoot_M.visibility", 1 )
-        cmds.setAttr("GameSkeletonRoot_M.side", 3)
-        cmds.setAttr("GameSkeletonRoot_M.type", 18)
-        cmds.setAttr("GameSkeletonRoot_M.otherType", "humanoid_root", type="string")
-        mel.eval('asCustomOrientJointsConnect()')
-        cmds.addAttr(longName="RKExportType", attributeType='long', defaultValue=1, minValue=0, maxValue=4)
-        cmds.rkSetAsHAnimHumanoid()
+        from rawkee4maya.maya.RKCharacterEditor import (
+            _find_advanced_skeleton_from_shelves,
+            _source_advanced_skeleton_biped_selector,
+        )
+        # "CGESkin" makes a CGESkin container; anything else makes an
+        # HAnimHumanoid container.
+        isCGESkin = len(args) > 0 and args.asString(0) == "CGESkin"
+        uiOpenBefore = _advanced_skeleton_ui_open()
+        try:
+            script_path = _find_advanced_skeleton_from_shelves(
+                mel.eval("getenv MAYA_SCRIPT_PATH").split(os.pathsep)
+            )
+            if script_path is None:
+                raise RuntimeError(
+                    "Unable to find AdvancedSkeleton.mel in the Maya shelves."
+                )
+            mel.eval('source "{}"'.format(
+                script_path.replace("\\", "/").replace('"', '\\"')
+            ))
+            # asCustomOrientJointsCreate queries axis menus that exist only
+            # once the Advanced Skeleton UI has been built.
+            if not cmds.optionMenu(
+                    "asCustomOrientJointsPrimaryAxisOptionMenu", exists=True):
+                mel.eval('AdvancedSkeleton')
+            _source_advanced_skeleton_biped_selector()
+
+            mel.eval('asGoToBuildPose bodySetup')
+            mel.eval('asGoToBuildPose faceSetup')
+            mel.eval('asCustomOrientJointsCreate()')
+            haName = mel.eval('group -n {} GameSkeletonRoot_M'.format(
+                "CGESkin_01" if isCGESkin else "HAnimHumanoid_01"
+            ))
+            cmds.setAttr( "GameSkeletonRoot_M.visibility", 1 )
+            if not isCGESkin:
+                cmds.setAttr("GameSkeletonRoot_M.side", 3)
+                cmds.setAttr("GameSkeletonRoot_M.type", 18)
+                cmds.setAttr("GameSkeletonRoot_M.otherType", "humanoid_root", type="string")
+            mel.eval('asCustomOrientJointsConnect()')
+            if isCGESkin:
+                cmds.addAttr(haName, longName="x3dGroupType", dataType="string", keyable=False)
+                cmds.setAttr(haName + ".x3dGroupType", "CGESkin", type="string", lock=True)
+                try:
+                    stk.put(haName, "x3dCGESkin.png")
+                except Exception as e:
+                    print(f"rkAdvancedSkeleton: sticker failed: {e}")
+                cmds.select(haName, replace=True)
+            else:
+                cmds.addAttr(longName="RKExportType", attributeType='long', defaultValue=1, minValue=0, maxValue=4)
+                cmds.rkSetAsHAnimHumanoid()
+        finally:
+            # Advanced Skeleton queues evalDeferred calls on its own UI
+            # controls; close the UI only after those have run.
+            cmds.evalDeferred(
+                lambda: _close_advanced_skeleton_ui(uiOpenBefore),
+                lowestPriority=True,
+            )
 
 
 # Ceating the MEL Command to set a transform node to HAnimHumanoid mode
@@ -750,7 +822,7 @@ class RKSetAsHAnimHumanoid(aom.MPxCommand):
                 if newAttrs == True:
                     cmds.addAttr(longName='x3dGroupType', dataType='string', keyable=False)
                     cmds.setAttr(depNode.name() + '.x3dGroupType', "HAnimHumanoid", type='string', lock=True)
-                    cmds.addAttr(longName='levelOfArticulation', shortName='LOA', attributeType='long', keyable=False, defaultValue=-1, minValue=-1, maxValue=4)
+                    cmds.addAttr(longName='levelOfArticulation', shortName='LOA', attributeType='long', keyable=False, defaultValue=-1, minValue=-1, maxValue=5)
                     cmds.addAttr(longName="skeletalConfiguration", dataType="string")
                     
                     self.skConfig = "BASIC"
@@ -776,6 +848,10 @@ class RKSetASPoseForASGS(aom.MPxCommand):
         return RKSetASPoseForASGS()
         
     def doIt(self, args):
+        from rawkee4maya.maya.RKCharacterEditor import (
+            _source_advanced_skeleton_biped_selector,
+        )
+        _source_advanced_skeleton_biped_selector()
         mel.eval('asGoToBuildPose bodySetup')
         mel.eval('asGoToBuildPose faceSetup')
         
@@ -793,7 +869,10 @@ class RKEstimateIPoseForASGS(aom.MPxCommand):
         return RKEstimateIPoseForASGS()
         
     def doIt(self, args):
-        mel.eval('source "AdvancedSkeletonFiles/Selector/biped.mel"')
+        from rawkee4maya.maya.RKCharacterEditor import (
+            _source_advanced_skeleton_biped_selector,
+        )
+        _source_advanced_skeleton_biped_selector()
         mel.eval('asGoToTPose asSelectorbiped')
         angleValue = 90.0
         if cmds.currentUnit( query=True, angle=True ) == "radians":
@@ -839,7 +918,10 @@ class RKEstimateTPoseForASGS(aom.MPxCommand):
         
     def doIt(self, args):
         mel.eval('asGoToBuildPose faceSetup')
-        mel.eval('source "AdvancedSkeletonFiles/Selector/biped.mel"')
+        from rawkee4maya.maya.RKCharacterEditor import (
+            _source_advanced_skeleton_biped_selector,
+        )
+        _source_advanced_skeleton_biped_selector()
         mel.eval('asGoToTPose asSelectorbiped')
         #cmds.setAttr("FKShoulder_R.rotate", 0, 0, 0)
         #cmds.setAttr("FKShoulder_L.rotate", 0, 0, 0)
@@ -903,7 +985,12 @@ class RKDefPoseForASGS(aom.MPxCommand):
         self.swapGameSkeletonForHAnim(humanoid[0])
         
         cmds.select(humanoid, r=True)
-        mel.eval('makeIdentity -apply true -t 1 -r 1 -s 1 -n 0 -pn 1 -jointOrient')
+        # RAWKEE keeps each joint's own translation; only BASIC is frozen.
+        isBasic = True
+        if cmds.attributeQuery("skeletalConfiguration", node=humanoid[0], exists=True):
+            isBasic = cmds.getAttr(humanoid[0] + ".skeletalConfiguration") == "BASIC"
+        if isBasic:
+            mel.eval('makeIdentity -apply true -t 1 -r 1 -s 1 -n 0 -pn 1 -jointOrient')
         
         ##########################################################
         # Insert More Here
@@ -911,16 +998,17 @@ class RKDefPoseForASGS(aom.MPxCommand):
         hJoints = cmds.listRelatives(humanoid, ad=True, type='joint')
         nJoints = []
         for j in hJoints:
-            jx = cmds.getAttr(j+".translateX")
-            jy = cmds.getAttr(j+".translateY")
-            jz = cmds.getAttr(j+".translateZ")
-            
-            cmds.setAttr(j+".translateX", 0.0)
-            cmds.setAttr(j+".translateY", 0.0)
-            cmds.setAttr(j+".translateZ", 0.0)
+            if isBasic:
+                jx = cmds.getAttr(j+".translateX")
+                jy = cmds.getAttr(j+".translateY")
+                jz = cmds.getAttr(j+".translateZ")
 
-            # Assuming $node is the name of your object and $matrix is your 4x4 matrix
-            cmds.setAttr(j+'.offsetParentMatrix', 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, jx, jy, jz, 1.0, type='matrix')
+                cmds.setAttr(j+".translateX", 0.0)
+                cmds.setAttr(j+".translateY", 0.0)
+                cmds.setAttr(j+".translateZ", 0.0)
+
+                # Assuming $node is the name of your object and $matrix is your 4x4 matrix
+                cmds.setAttr(j+'.offsetParentMatrix', 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, jx, jy, jz, 1.0, type='matrix')
             
             # Change the name to the expected Advanced Skeleton GameSkeleton naming convention.
             nJoint = j.removesuffix("HAnim")
