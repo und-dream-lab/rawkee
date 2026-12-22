@@ -105,8 +105,20 @@ CAPABILITY_MATRIX = (
     Capability("tangents", "supported", "partial", "Blender tangent export is not implemented"),
     Capability("vertex colors", "supported", "partial"),
     Capability("UV coordinates", "supported", "supported"),
-    Capability("PBR materials", "supported", "supported"),
-    Capability("MaterialX", "supported", "supported"),
+    Capability(
+        "PBR materials",
+        "supported",
+        "partial",
+        "Blender maps Principled BSDF and glTF MR, but dedicated texture/"
+        "extension/version coverage is still incomplete",
+    ),
+    Capability(
+        "MaterialX",
+        "supported",
+        "experimental",
+        "Blender MaterialX/GLSL generation is dependency-sensitive and not "
+        "covered by a dedicated end-to-end fixture",
+    ),
     Capability("image textures", "supported", "supported"),
     Capability("cameras and lights", "supported", "supported"),
     Capability("audio", "supported", "supported"),
@@ -117,7 +129,13 @@ CAPABILITY_MATRIX = (
     Capability("Script nodes", "supported", "unsupported"),
     Capability("X_ITE extensions", "supported", "partial"),
     Capability("XML JSON Classic encodings", "supported", "supported", "Shared RawKee serializer"),
-    Capability("glTF and GLB", "planned", "planned"),
+    Capability(
+        "glTF and GLB",
+        "character export supported",
+        "partial",
+        "Maya character export/import is implemented; Blender character "
+        "geometry completion still needs integration",
+    ),
 )
 
 
