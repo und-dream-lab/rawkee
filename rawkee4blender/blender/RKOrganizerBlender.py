@@ -39,6 +39,7 @@ from rawkee.tools.RKTools         import RKTools
 from rawkee.io.RKExportContract import ExportOptions
 from rawkee.io.RKCharacterProjection import project_character
 from rawkee4blender.blender.RKRigDetection import default_registry
+from rawkee4blender.blender.RKGenericRigAdapter import RKGenericBlenderRigAdapter
 
 # ---------------------------------------------------------------------------
 #  Axis-conversion matrix  Blender Z-up → X3D Y-up
@@ -1321,22 +1322,29 @@ class RKOrganizerBlender:
 
         registry = default_registry()
         report = registry.detect([arm_obj.name])
-        if report.is_ambiguous or not report.selected.character_roots:
+        if report.is_ambiguous:
             raise ValueError(
                 "Cannot export Blender character '{}': detection is "
-                "ambiguous or unsupported.".format(arm_obj.name)
+                "ambiguous.".format(arm_obj.name)
             )
-        character = registry.describe([arm_obj.name], report)
+        if report.selected.character_roots:
+            character = registry.describe([arm_obj.name], report)
+        else:
+            # An armature tagged as a humanoid is exported even without
+            # skinned meshes; HAnim does not require skin geometry.
+            character = RKGenericBlenderRigAdapter().describe(arm_obj.name)
         projection = project_character(character)
         self.characterProjections[arm_obj.name] = projection
         hh.name = projection.humanoid.name
         hh.displacers = list(projection.humanoid.displacers)
-        hh.sites = list(projection.humanoid.sites)
 
         # Export the skeleton joint hierarchy
         selected_names = {
             joint.native_name for joint in character.joints
         }
+        sites_by_joint = {}
+        for site in character.sites:
+            sites_by_joint.setdefault(site.parent_joint, []).append(site)
         arm = arm_obj.data
         roots = [
             bone for bone in arm.bones
@@ -1354,24 +1362,17 @@ class RKOrganizerBlender:
                     or joint.native_name
                     for joint in character.joints
                 },
+                humanoid=hh,
+                sites_by_joint=sites_by_joint,
             )
-        semantic_by_native = {
-            joint.native_name: joint.semantic_name or joint.native_name
-            for joint in character.joints
-        }
+        # The humanoid's 'joints' field refers to the joints already
+        # defined in the skeleton, so each one is written as a USE node.
         hh.joints = [
-            generated for name, generated in self.trv.generatedX3D.items()
+            self.trv.getGeneratedX3DAsUsed(name)
+            for name, generated in self.trv.generatedX3D.items()
             if name.startswith(_safe_name(arm_obj.name) + "_")
             and generated.NAME() == "HAnimJoint"
         ]
-        for joint in hh.joints:
-            joint.name = semantic_by_native.get(
-                next((
-                    native for native in semantic_by_native
-                    if _safe_name(arm_obj.name + "_" + native) == joint.DEF
-                ), ""),
-                joint.name,
-            )
 
         # Children objects (meshes parented to this armature → HAnimHumanoid.skin)
         for child in arm_obj.children:
@@ -1382,13 +1383,16 @@ class RKOrganizerBlender:
     def _process_hanim_joint(
         self, x3dParent, arm_obj, bone, context, parent_head=None,
         selected_names=None, semantic_by_native=None,
+        humanoid=None, sites_by_joint=None,
     ):
         """Recursively export an armature bone as an HAnimJoint."""
         joint_name = bone.get(
             "rk_hanim_joint_name",
             (semantic_by_native or {}).get(bone.name, bone.name),
         )
-        def_name = _safe_name(arm_obj.name + "_" + joint_name)
+        # Semantic names are not unique (Spine and Chest can both be vl5),
+        # so the DEF comes from the native bone name.
+        def_name = _safe_name(arm_obj.name + "_" + bone.name)
 
         jnt = self.trv.processBasicNodeAddition(
             x3dParent, "children", "HAnimJoint", def_name
@@ -1396,6 +1400,8 @@ class RKOrganizerBlender:
         if jnt is None:
             return
         jnt.name = joint_name
+        for site in (sites_by_joint or {}).get(bone.name, ()):
+            self._process_hanim_site(humanoid, jnt, arm_obj, site)
 
         # Center: bone head in armature local space, axis-converted
         head_local = _AX.to_3x3() @ bone.head_local
@@ -1427,6 +1433,30 @@ class RKOrganizerBlender:
                 parent_head=head_local,
                 selected_names=selected_names,
                 semantic_by_native=semantic_by_native,
+                humanoid=humanoid,
+                sites_by_joint=sites_by_joint,
+            )
+
+    def _process_hanim_site(self, humanoid, x3dJoint, arm_obj, site):
+        """Put an HAnimSite under its exported joint and refer to it from the
+        humanoid's 'sites' field."""
+        site_def = _safe_name(arm_obj.name + "_" + site.semantic_name)
+        node = self.trv.processBasicNodeAddition(
+            x3dJoint, "children", "HAnimSite", site_def
+        )
+        if node is None:
+            return
+        node.name        = site.semantic_name
+        node.translation = site.translation
+        # The adapter keeps the angle in degrees; X3D wants radians.
+        node.rotation    = (
+            site.rotation[0], site.rotation[1], site.rotation[2],
+            math.radians(site.rotation[3]),
+        )
+        node.scale       = site.scale
+        if humanoid is not None:
+            self.trv.processBasicNodeAddition(
+                humanoid, "sites", "HAnimSite", site_def
             )
 
 

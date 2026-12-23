@@ -122,8 +122,7 @@ class RKGenericBlenderRigAdapter(RKRigAdapter):
             pose_bone.name: [
                 list(row) for row in pose_bone.matrix_basis
             ]
-            for pose_bone in armature.pose.bones
-            if pose_bone.bone.use_deform
+            for pose_bone in self._pose_capture_bones(armature)
         }
         raw = json.loads(armature.get("rk_bp_data", "{}"))
         metadata = json.loads(armature.get("rk_bp_meta", "{}"))
@@ -141,6 +140,15 @@ class RKGenericBlenderRigAdapter(RKRigAdapter):
             is_export_pose=metadata[pose_name]["is_export_pose"],
             values=values,
             source_id=pose_name,
+        )
+
+    @staticmethod
+    def _pose_capture_bones(armature):
+        """The pose bones a saved pose records; rigs with controls record
+        those instead of the deform bones."""
+        return tuple(
+            pose_bone for pose_bone in armature.pose.bones
+            if pose_bone.bone.use_deform
         )
 
     def apply_pose(self, character_root, pose):

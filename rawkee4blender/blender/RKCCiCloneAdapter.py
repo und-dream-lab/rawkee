@@ -78,15 +78,24 @@ class RKCCiCloneRigAdapter(RKGenericBlenderRigAdapter):
         )
 
     def _deform_bones(self, armature):
+        # Deform bones for the eyes, jaw and so on are real joints; only
+        # bones named as expression controls are left out.
         deform = tuple(
             bone for bone in armature.data.bones
             if bone.use_deform
-            and not self._is_expression_control(bone.name)
+            and not self._has_control_marker(bone.name)
             and not bone.name.lower().startswith((
                 "ctrl_", "ctl_", "mch-", "org-"
             ))
         )
         return deform or super()._deform_bones(armature)
+
+    @staticmethod
+    def _has_control_marker(name):
+        lower = name.lower()
+        return any(token in lower for token in (
+            "expression", "arkit", "viseme",
+        ))
 
     def _is_cc_iclone(self, armature):
         if armature.type != "ARMATURE":

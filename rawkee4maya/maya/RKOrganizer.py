@@ -57,7 +57,7 @@ class RKOrganizer():
         self.avatarMeshNames = []
         self.avatarDagPaths = []
         
-        self.bPoseStore = []
+        self.rkUserPose = {}
 
         self.rkUseHAnimSites = 0
         self.rkSkinInfluence = 0
@@ -69,6 +69,7 @@ class RKOrganizer():
         self.allMeshMappings = {}
         self.rkCharacterProjections = {}
         self.rkCharacterSemanticJoints = {}
+        self.rkCharacterSites = {}
         
 
 
@@ -313,6 +314,18 @@ class RKOrganizer():
     # locations in the Maya DAG/DepGraph. Returns nothing.     #
     ############################################################
     def maya2x3d(self, x3dScene, eofScene, parentDagPaths, dagNodes, pVersion, fullPath, exEncoding):
+        # The export moves the timeline and puts the character in its default
+        # export pose. Both are put back afterwards, even if the export fails.
+        startFrame = cmds.currentTime(query=True)
+        self.rkUserPose.clear()
+        try:
+            self.convertMayaToX3D(x3dScene, eofScene, parentDagPaths, dagNodes, pVersion, fullPath, exEncoding)
+        finally:
+            cmds.currentTime(startFrame)
+            self.restoreUserPose()
+
+
+    def convertMayaToX3D(self, x3dScene, eofScene, parentDagPaths, dagNodes, pVersion, fullPath, exEncoding):
         self.exEncoding = exEncoding
         
         self.loadRawKeeOptions()
@@ -360,12 +373,6 @@ class RKOrganizer():
             
         self.collectInterpolatorData()
 
-        #cmds.currentTime(0)
-        for bPose in self.bPoseStore:
-            cmds.dagPose( bPose, restore=True )
-        # RawKee Export Bind Pose - Don't know why there would be more than one.
-        self.bPoseStore.clear()
-        
         # Dictionary containing the Matrix Animation offsets for HAnim Joints.
         self.rkBindPose.clear()
         
@@ -377,6 +384,9 @@ class RKOrganizer():
         
         # texture/textureTransform/textureCoordinate mappings
         self.allMeshMappings.clear()
+        self.rkCharacterProjections.clear()
+        self.rkCharacterSemanticJoints.clear()
+        self.rkCharacterSites.clear()
         
         # General X3D File Settings
         self.trv.x3dVersion = "4.1"
@@ -890,7 +900,9 @@ class RKOrganizer():
 
     def restoreDefaultExportPose(self, containerName):
         """Put the character in the default export pose recorded on its
-        container, so the static export data is taken from that pose."""
+        container, so the static export data is taken from that pose. What
+        the pose changes is recorded first, and put back when the export
+        ends."""
         poses = (
             cmds.listConnections(
                 containerName + ".rkDefaultExportPose",
@@ -905,21 +917,63 @@ class RKOrganizer():
             return
         pose = poses[0]
         if cmds.nodeType(pose) == "dagPose":
+            joints = set(cmds.listConnections(
+                pose + ".members", type="joint"
+            ) or [])
+            self.rememberUserPose([
+                joint + "." + attribute
+                for joint in joints
+                for attribute in self.rkPoseChannels
+            ])
             cmds.dagPose(pose, restore=True)
-            self.bPoseStore.append(pose)
         else:
             # Control-based poses (mGear) store plug values, not a dagPose.
             values = json.loads(cmds.getAttr(pose + ".rkPoseValues") or "{}")
-            for plug, value in values.items():
-                if "." in plug and cmds.objExists(plug):
-                    try:
-                        cmds.setAttr(
-                            plug,
-                            *(value if isinstance(value, (list, tuple)) else [value])
-                        )
-                    except RuntimeError:
-                        pass
+            plugs = [
+                plug for plug in values
+                if "." in plug and cmds.objExists(plug)
+            ]
+            self.rememberUserPose(plugs)
+            for plug in plugs:
+                self.setPlugValue(plug, values[plug])
         print("RawKee Default Export Pose WAS FOUND: " + pose)
+
+
+    rkPoseChannels = tuple(
+        base + axis
+        for base in ("translate", "rotate", "scale", "jointOrient")
+        for axis in ("X", "Y", "Z")
+    )
+
+
+    def rememberUserPose(self, plugs):
+        for plug in plugs:
+            if plug not in self.rkUserPose and cmds.objExists(plug):
+                self.rkUserPose[plug] = cmds.getAttr(plug)
+
+
+    def restoreUserPose(self):
+        """Put back the values the default export pose replaced."""
+        for plug, value in self.rkUserPose.items():
+            if cmds.objExists(plug):
+                self.setPlugValue(plug, value)
+        self.rkUserPose.clear()
+
+
+    @staticmethod
+    def setPlugValue(plug, value):
+        try:
+            if cmds.getAttr(plug, type=True) == "string":
+                cmds.setAttr(plug, value, type="string")
+            elif isinstance(value, list) and value and isinstance(value[0], tuple):
+                cmds.setAttr(plug, *value[0])
+            elif isinstance(value, (list, tuple)):
+                cmds.setAttr(plug, *value)
+            else:
+                cmds.setAttr(plug, value)
+        except RuntimeError:
+            # A locked or driven plug keeps the value it has.
+            pass
 
 
     def getWorldPoseMatrixForJoint(self, jNode, poseName):
@@ -1532,7 +1586,6 @@ class RKOrganizer():
             projection = self.prepareCharacterProjection(hName)
             if projection:
                 humanoid.joints = list(humanoid.joints)
-                humanoid.sites = list(projection.humanoid.sites)
                 for warning in projection.warnings:
                     self.cMessage("Character projection: {}".format(warning))
                 
@@ -2329,6 +2382,11 @@ class RKOrganizer():
                         mCollector[key] = tmc[key]
                     #aLen = len(bna.shapes)
                     
+                # The final joint order is set before any index is encoded:
+                # the weights, the 'joints' field and the inverse bind
+                # matrices must all use the same one.
+                allJoints = self.orderProjectedJoints(cgeNode.name(), allJoints)
+
                 ######################################################################
                 # Grab the new shape nodes from the CG Skin node, and populate it with 
                 # weighting and joint info
@@ -2346,7 +2404,6 @@ class RKOrganizer():
                         print(f"Exception Type: {type(e).__name__}")
                         print(f"Exception Message: {e}")                            
 
-                allJoints = self.orderProjectedJoints(cgeNode.name(), allJoints)
                 self.populateCGEInverseBindMatrices(bna, allJoints, ssm=skinSpaceMatrix)
 
 
@@ -2369,7 +2426,25 @@ class RKOrganizer():
             joint.native_name: joint.semantic_name
             for joint in character.joints
         }
+        self.rkCharacterSites[projection_key] = tuple(character.sites)
         return projection
+
+
+    def processHAnimSites(self, x3dHumanoid, jNode, x3dJoint):
+        """Put the character's HAnimSites under the exported joint that holds
+        them, and refer to them from the humanoid's 'sites' field."""
+        for site in self.rkCharacterSites.get(x3dHumanoid.DEF, ()):
+            if self.shortNodeName(site.parent_joint) != self.shortNodeName(jNode.name()):
+                continue
+            siteDEF = x3dHumanoid.DEF + "_" + site.semantic_name
+            x3dSite = self.trv.processBasicNodeAddition(x3dJoint, "children", "HAnimSite", siteDEF)
+            if x3dSite:
+                x3dSite.name        = site.semantic_name
+                x3dSite.translation = site.translation
+                # The adapters keep the angle in degrees; X3D wants radians.
+                x3dSite.rotation    = (site.rotation[0], site.rotation[1], site.rotation[2], math.radians(site.rotation[3]))
+                x3dSite.scale       = site.scale
+                self.trv.processBasicNodeAddition(x3dHumanoid, "sites", "HAnimSite", siteDEF)
 
 
     def orderProjectedJoints(self, node_name, joint_names):
@@ -2793,6 +2868,7 @@ class RKOrganizer():
 
             #Search for influenced Meshes
             self.getMeshFromJoint(jNode, sk)
+            self.processHAnimSites(x3dHumanoid, jNode, bna)
             
             #######################################
             # Process Children of Joint Node

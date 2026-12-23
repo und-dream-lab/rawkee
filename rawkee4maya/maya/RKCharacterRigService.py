@@ -29,6 +29,7 @@ class RKCharacterRigService:
         self.character = None
         self.adapter = None
         self._character_root_uuid = []
+        self._skin_state = []
 
     def inspect(self, selected_nodes=None):
         selection = (
@@ -307,6 +308,16 @@ class RKCharacterRigService:
             lock=True,
         )
         if canonical_type == "HAnimHumanoid":
+            cmds.addAttr(
+                container,
+                longName="hanimName",
+                dataType="string",
+            )
+            cmds.setAttr(
+                container + ".hanimName",
+                container.rsplit("|", 1)[-1],
+                type="string",
+            )
             if not cmds.attributeQuery(
                 "LOA", node=container, exists=True
             ):
@@ -371,6 +382,8 @@ class RKCharacterRigService:
             canonical_type == "HAnimHumanoid"
             and skeletal_configuration == "RAWKEE"
         )
+        joint_pairs = []
+        self._skin_state = []
         if in_place:
             # The source skeleton is the export skeleton, so it is pruned,
             # and then its pose is captured.
@@ -428,6 +441,11 @@ class RKCharacterRigService:
                 # The source rig may hold the meshes, so move it only after
                 # the skin clusters have been retargeted.
                 meshes = self._retarget_skin_clusters(joint_map)
+                # By UUID, since the source rig moves under the container.
+                joint_pairs = [
+                    [cmds.ls(source, uuid=True)[0], cmds.ls(target, uuid=True)[0]]
+                    for source, target in joint_map.items()
+                ]
             finally:
                 self._restore_pose(current_pose)
         exported_root_uuid = cmds.ls(exported_root, uuid=True)
@@ -483,6 +501,8 @@ class RKCharacterRigService:
                 "root": exported_root,
                 "meshes": meshes,
                 "constraints": constraints,
+                "joint_pairs": joint_pairs,
+                "skins": self._skin_state,
             }),
             type="string",
         )
@@ -596,8 +616,10 @@ class RKCharacterRigService:
             self.adapter._rig_marker(self.character.character_root),
             uuid=True,
         )
-        cmds.select(root, replace=True)
         default_pose = self._capture_default_export_pose()
+        # Saving the pose selects the new dagPose node; the mGear commands
+        # read the skeleton root from the selection.
+        cmds.select(root, replace=True)
         if export_type == "HANIMHUMANOID":
             container = cmds.rkMGearSkelToHAnim(skeletal_configuration)
             if isinstance(container, (list, tuple)):
@@ -679,6 +701,10 @@ class RKCharacterRigService:
                 "rkDefaultExportPose", node=node, exists=True
             ) else []
         )
+        if not state.get("in_place"):
+            # The meshes are bound to the export skeleton that is about to be
+            # deleted; bind them back to the source skeleton first.
+            self._restore_source_skins(state)
         cmds.delete(node)
         for pose in default_poses:
             if cmds.objExists(pose):
@@ -811,12 +837,83 @@ class RKCharacterRigService:
             constraints.append(constraint)
         return constraints
 
+    _SKIN_SETTINGS = (
+        "skinningMethod", "normalizeWeights", "maxInfluences",
+        "maintainMaxInfluences", "weightDistribution", "envelope",
+    )
+
+    @classmethod
+    def _skin_settings(cls, cluster):
+        return {
+            attribute: cmds.getAttr("{}.{}".format(cluster, attribute))
+            for attribute in cls._SKIN_SETTINGS
+            if cmds.attributeQuery(attribute, node=cluster, exists=True)
+        }
+
+    @staticmethod
+    def _apply_skin_settings(cluster, settings):
+        for attribute, value in settings.items():
+            try:
+                cmds.setAttr("{}.{}".format(cluster, attribute), value)
+            except RuntimeError:
+                pass
+
+    def _rebind_skin(self, mesh_shape, old_cluster, new_influence):
+        """Replace a skinCluster by one bound to other joints, with the same
+        weights. ``new_influence`` maps each old influence's path to the
+        joint that takes its place."""
+        mesh_transform = cmds.listRelatives(
+            mesh_shape, parent=True, fullPath=True
+        )[0]
+        old_fn = self._skin_cluster_fn(old_cluster)
+        mesh_path = self._dag_path(mesh_shape)
+        vertices = om.MFnSingleIndexedComponent()
+        components = vertices.create(om.MFn.kMeshVertComponent)
+        vertices.addElements(
+            list(range(om.MFnMesh(mesh_path).numVertices))
+        )
+        # Read the weights straight from the cluster, one value per
+        # vertex per influence, in the cluster's influence order.
+        weights, _ = old_fn.getWeights(mesh_path, components)
+        old_influences = [
+            path.fullPathName() for path in old_fn.influenceObjects()
+        ]
+        new_influences = [new_influence(name) for name in old_influences]
+        cmds.delete(old_cluster)
+        new_cluster = cmds.skinCluster(
+            new_influences,
+            mesh_transform,
+            toSelectedBones=True,
+        )[0]
+        new_fn = self._skin_cluster_fn(new_cluster)
+        new_paths = [
+            path.fullPathName() for path in new_fn.influenceObjects()
+        ]
+        indices = om.MIntArray([
+            new_paths.index(cmds.ls(joint, long=True)[0])
+            for joint in new_influences
+        ])
+        new_fn.setWeights(
+            self._dag_path(mesh_shape),
+            components,
+            indices,
+            weights,
+            normalize=False,
+            returnOldWeights=False,
+        )
+        return new_cluster
+
     def _retarget_skin_clusters(self, joint_map):
         new_by_short = {
             source.rsplit("|", 1)[-1]: target
             for source, target in joint_map.items()
         }
+
+        def export_joint(name):
+            return joint_map.get(name) or new_by_short[name.rsplit("|", 1)[-1]]
+
         meshes = []
+        self._skin_state = []
         for skin in self.character.skins:
             mesh_shape = cmds.ls(skin.mesh, long=True)
             if not mesh_shape:
@@ -824,49 +921,59 @@ class RKCharacterRigService:
             mesh_transform = cmds.listRelatives(
                 mesh_shape[0], parent=True, fullPath=True
             )[0]
-            old_cluster = skin.skin_cluster
-            old_fn = self._skin_cluster_fn(old_cluster)
-            mesh_path = self._dag_path(mesh_shape[0])
-            vertices = om.MFnSingleIndexedComponent()
-            components = vertices.create(om.MFn.kMeshVertComponent)
-            vertices.addElements(
-                list(range(om.MFnMesh(mesh_path).numVertices))
+            # What the conversion replaces is recorded, so removing the
+            # conversion can put it back.
+            settings = self._skin_settings(skin.skin_cluster)
+            new_cluster = self._rebind_skin(
+                mesh_shape[0], skin.skin_cluster, export_joint
             )
-            # Read the weights straight from the cluster, one value per
-            # vertex per influence, in the cluster's influence order.
-            weights, _ = old_fn.getWeights(mesh_path, components)
-            old_influences = [
-                path.fullPathName() for path in old_fn.influenceObjects()
-            ]
-            new_influences = [
-                joint_map.get(name)
-                or new_by_short[name.rsplit("|", 1)[-1]]
-                for name in old_influences
-            ]
-            cmds.delete(old_cluster)
-            new_cluster = cmds.skinCluster(
-                new_influences,
-                mesh_transform,
-                toSelectedBones=True,
-            )[0]
-            new_fn = self._skin_cluster_fn(new_cluster)
-            new_paths = [
-                path.fullPathName() for path in new_fn.influenceObjects()
-            ]
-            indices = om.MIntArray([
-                new_paths.index(cmds.ls(joint, long=True)[0])
-                for joint in new_influences
-            ])
-            new_fn.setWeights(
-                self._dag_path(mesh_shape[0]),
-                components,
-                indices,
-                weights,
-                normalize=False,
-                returnOldWeights=False,
-            )
+            self._apply_skin_settings(new_cluster, settings)
+            self._skin_state.append({
+                "mesh": cmds.ls(mesh_transform, uuid=True)[0],
+                "settings": settings,
+            })
             meshes.append(mesh_transform)
         return list(dict.fromkeys(meshes))
+
+    def _restore_source_skins(self, state):
+        """Bind the meshes back to the source skeleton, with the weights and
+        settings they have now, before the export skeleton is deleted."""
+        source_by_export = {
+            export_uuid: source_uuid
+            for source_uuid, export_uuid in state.get("joint_pairs", ())
+        }
+
+        def source_joint(name):
+            source_uuid = source_by_export.get(cmds.ls(name, uuid=True)[0])
+            found = cmds.ls(source_uuid, long=True) if source_uuid else []
+            if not found:
+                raise LookupError(name)
+            return found[0]
+
+        for skin in state.get("skins", ()):
+            mesh = cmds.ls(skin["mesh"], long=True)
+            shapes = cmds.listRelatives(
+                mesh[0], shapes=True, fullPath=True, noIntermediate=True,
+                type="mesh",
+            ) if mesh else []
+            clusters = cmds.ls(
+                cmds.listHistory(shapes[0]) or [], type="skinCluster"
+            ) if shapes else []
+            if not clusters:
+                continue
+            try:
+                new_cluster = self._rebind_skin(
+                    shapes[0], clusters[0], source_joint
+                )
+            except LookupError as error:
+                cmds.warning(
+                    "RawKee: '{}' could not be bound back to the source "
+                    "skeleton; {} has no source joint.".format(
+                        mesh[0], error
+                    )
+                )
+                continue
+            self._apply_skin_settings(new_cluster, skin.get("settings", {}))
 
     @staticmethod
     def _force_bind_pose(root):

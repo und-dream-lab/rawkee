@@ -15,6 +15,7 @@ class RKGLTFExporter:
     def export(self, character, output_path):
         projection = project_gltf(character)
         document = projection.document
+        self._set_joint_transforms(character, projection)
         for skin_index, skin in enumerate(character.skins):
             mesh = aom.MFnMesh(self._dag_path(skin.mesh))
             mesh_projection_index = self._mesh_index(
@@ -29,6 +30,7 @@ class RKGLTFExporter:
                 5126,
                 "VEC3",
                 target=34962,
+                bounds=True,
             )
             primitive["indices"] = self._add_accessor(
                 document,
@@ -158,7 +160,7 @@ class RKGLTFExporter:
                 weight_index = vertex * influence_count + influence_index
                 weight = float(raw_weights[weight_index])
                 joint_index = joint_rank.get(
-                    influence_names[influence_index]
+                    _short_name(influence_names[influence_index])
                 )
                 if weight and joint_index is not None:
                     values.append((joint_index, weight))
@@ -191,13 +193,35 @@ class RKGLTFExporter:
             if _short_name(joint.native_name) not in ranks:
                 continue
             path = self._dag_path(joint.native_name)
-            matrix = path.inclusiveMatrix().inverse()
-            matrices.append(tuple(
-                float(matrix.getElement(row, column))
-                for column in range(4)
-                for row in range(4)
-            ))
+            matrices.append(self._flatten(path.inclusiveMatrix().inverse()))
         return matrices
+
+    @staticmethod
+    def _flatten(matrix):
+        """Maya's row-vector matrix, flattened row by row, is already the
+        column-major layout of the equivalent glTF column-vector matrix."""
+        return tuple(
+            float(matrix.getElement(row, column))
+            for row in range(4)
+            for column in range(4)
+        )
+
+    def _set_joint_transforms(self, character, projection):
+        """Give each projected joint node its local transform, so the
+        skeleton stands in the bind pose the inverse bind matrices expect."""
+        identity = tuple(float(i == j) for i in range(4) for j in range(4))
+        joint_names = {joint.native_name for joint in character.joints}
+        for joint in character.joints:
+            world = self._dag_path(joint.native_name).inclusiveMatrix()
+            if joint.parent_name and joint.parent_name in joint_names:
+                world = world * self._dag_path(
+                    joint.parent_name
+                ).inclusiveMatrix().inverse()
+            matrix = self._flatten(world)
+            if any(abs(a - b) > 1e-9 for a, b in zip(matrix, identity)):
+                projection.document["nodes"][
+                    projection.node_indices[joint.native_name]
+                ]["matrix"] = list(matrix)
 
     @staticmethod
     def _mesh_index(document, mesh_name):
@@ -211,7 +235,8 @@ class RKGLTFExporter:
 
     @classmethod
     def _add_accessor(
-        cls, document, values, component_type, value_type, target=None
+        cls, document, values, component_type, value_type, target=None,
+        bounds=False,
     ):
         flattened = []
         if value_type == "SCALAR":
@@ -242,13 +267,22 @@ class RKGLTFExporter:
         if target is not None:
             buffer_view["target"] = target
         document.setdefault("bufferViews", []).append(buffer_view)
-        document.setdefault("accessors", []).append({
+        accessor = {
             "bufferView": len(document["bufferViews"]) - 1,
             "byteOffset": 0,
             "componentType": component_type,
             "count": len(values),
             "type": value_type,
-        })
+        }
+        if bounds and values:
+            # glTF requires component-wise bounds on POSITION accessors.
+            accessor["min"] = [
+                min(value[axis] for value in values) for axis in range(3)
+            ]
+            accessor["max"] = [
+                max(value[axis] for value in values) for axis in range(3)
+            ]
+        document.setdefault("accessors", []).append(accessor)
         return len(document["accessors"]) - 1
 
 

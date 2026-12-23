@@ -282,7 +282,21 @@ def main():
         configure_options(directory)
         character = build_character("HAnimHumanoid")
         hanim_path = os.path.join(directory, "character.x3d")
+
+        # A default export pose is restored for the export only; the
+        # character's own pose and the current frame come back afterwards.
+        child = cmds.ls("Spine1_M", long=True)[0]
+        root = cmds.ls("Root_M", long=True)[0]
+        pose = cmds.dagPose(root, save=True, selection=False, name="ExportCharacter_default_export_pose")
+        cmds.addAttr(character, longName="rkDefaultExportPose", attributeType="message")
+        cmds.connectAttr(pose + ".message", character + ".rkDefaultExportPose")
+        cmds.currentTime(1)
+        user_rotation = cmds.getAttr(child + ".rotateZ")
         export_character(character, hanim_path)
+        if cmds.currentTime(query=True) != 1:
+            raise AssertionError("the export left the timeline at another frame")
+        if abs(cmds.getAttr(child + ".rotateZ") - user_rotation) > 1e-6:
+            raise AssertionError("the export did not put the user's pose back")
         validate_hanim(hanim_path)
 
         cmds.file(new=True, force=True)

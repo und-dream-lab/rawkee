@@ -147,6 +147,8 @@ class RKmGearSetupEditor(MayaQWidgetDockableMixin, QWidget):
 
             cmds.addAttr(mayaNodeName, longName="skeletalConfiguration", dataType="string")
             cmds.setAttr(mayaNodeName + ".skeletalConfiguration", "BASIC", type="string")
+            cmds.addAttr(mayaNodeName, longName="hanimName", dataType="string")
+            cmds.setAttr(mayaNodeName + ".hanimName", mayaNodeName.rsplit("|", 1)[-1], type="string")
 
             # This uses the 'sticker' script to update the Maya node's image in the Outliner. 
             # This just gives it a visual queue to the content author that this Maya 'transform'
@@ -176,6 +178,8 @@ class RKmGearSetupEditor(MayaQWidgetDockableMixin, QWidget):
 
             cmds.addAttr(mayaNodeName, longName="skeletalConfiguration", dataType="string")
             cmds.setAttr(mayaNodeName + ".skeletalConfiguration", "RAWKEE", type="string")
+            cmds.addAttr(mayaNodeName, longName="hanimName", dataType="string")
+            cmds.setAttr(mayaNodeName + ".hanimName", mayaNodeName.rsplit("|", 1)[-1], type="string")
 
             # This uses the 'sticker' script to update the Maya node's image in the Outliner. 
             # This just gives it a visual queue to the content author that this Maya 'transform'
@@ -311,6 +315,8 @@ class RKmGearSetupEditor(MayaQWidgetDockableMixin, QWidget):
 
                 cmds.addAttr(mayaNodeName, longName="skeletalConfiguration", dataType="string")
                 cmds.setAttr(mayaNodeName + ".skeletalConfiguration", "BASIC", type="string")
+                cmds.addAttr(mayaNodeName, longName="hanimName", dataType="string")
+                cmds.setAttr(mayaNodeName + ".hanimName", mayaNodeName.rsplit("|", 1)[-1], type="string")
 
                 # This uses the 'sticker' script to update the Maya node's image in the Outliner. 
                 # This just gives it a visual queue to the content author that this Maya 'transform'
@@ -341,6 +347,8 @@ class RKmGearSetupEditor(MayaQWidgetDockableMixin, QWidget):
 
                 cmds.addAttr(mayaNodeName, longName="skeletalConfiguration", dataType="string")
                 cmds.setAttr(mayaNodeName + ".skeletalConfiguration", "RAWKEE", type="string")
+                cmds.addAttr(mayaNodeName, longName="hanimName", dataType="string")
+                cmds.setAttr(mayaNodeName + ".hanimName", mayaNodeName.rsplit("|", 1)[-1], type="string")
 
                 # This uses the 'sticker' script to update the Maya node's image in the Outliner. 
                 # This just gives it a visual queue to the content author that this Maya 'transform'
