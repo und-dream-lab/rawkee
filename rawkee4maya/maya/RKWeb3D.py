@@ -711,6 +711,7 @@ class RKAdvancedSkeleton(aom.MPxCommand):
     def doIt(self, args):
         from rawkee4maya.maya.RKCharacterEditor import (
             _find_advanced_skeleton_from_shelves,
+            _find_advanced_skeleton_script,
             _source_advanced_skeleton_biped_selector,
         )
         # "CGESkin" makes a CGESkin container; anything else makes an
@@ -718,16 +719,23 @@ class RKAdvancedSkeleton(aom.MPxCommand):
         isCGESkin = len(args) > 0 and args.asString(0) == "CGESkin"
         uiOpenBefore = _advanced_skeleton_ui_open()
         try:
-            script_path = _find_advanced_skeleton_from_shelves(
-                mel.eval("getenv MAYA_SCRIPT_PATH").split(os.pathsep)
+            # The script path comes first, as in the other lookups; shelf
+            # discovery is the fallback. An Advanced Skeleton that is already
+            # loaded needs no path at all.
+            script_paths = mel.eval("getenv MAYA_SCRIPT_PATH").split(os.pathsep)
+            script_path = (
+                _find_advanced_skeleton_script(script_paths)
+                or _find_advanced_skeleton_from_shelves(script_paths)
             )
-            if script_path is None:
+            if script_path is not None:
+                mel.eval('source "{}"'.format(
+                    script_path.replace("\\", "/").replace('"', '\\"')
+                ))
+            elif not mel.eval("exists AdvancedSkeleton"):
                 raise RuntimeError(
-                    "Unable to find AdvancedSkeleton.mel in the Maya shelves."
+                    "Unable to find AdvancedSkeleton.mel on MAYA_SCRIPT_PATH "
+                    "or in the Maya shelves."
                 )
-            mel.eval('source "{}"'.format(
-                script_path.replace("\\", "/").replace('"', '\\"')
-            ))
             # asCustomOrientJointsCreate queries axis menus that exist only
             # once the Advanced Skeleton UI has been built.
             if not cmds.optionMenu(
@@ -822,6 +830,8 @@ class RKSetAsHAnimHumanoid(aom.MPxCommand):
                 if newAttrs == True:
                     cmds.addAttr(longName='x3dGroupType', dataType='string', keyable=False)
                     cmds.setAttr(depNode.name() + '.x3dGroupType', "HAnimHumanoid", type='string', lock=True)
+                    cmds.addAttr(longName='hanimName', dataType='string')
+                    cmds.setAttr(depNode.name() + '.hanimName', depNode.name(), type='string')
                     cmds.addAttr(longName='levelOfArticulation', shortName='LOA', attributeType='long', keyable=False, defaultValue=-1, minValue=-1, maxValue=5)
                     cmds.addAttr(longName="skeletalConfiguration", dataType="string")
                     

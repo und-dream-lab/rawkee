@@ -94,6 +94,7 @@ class RKAdvancedSkeletonRigAdapter(RKGenericMayaRigAdapter):
 
     def _advanced_skeleton_roots(self, selected_nodes):
         markers = []
+        roots = []
         evidence = []
         related = self._related_nodes(selected_nodes)
         for node in related:
@@ -121,7 +122,8 @@ class RKAdvancedSkeletonRigAdapter(RKGenericMayaRigAdapter):
                 parent = cmds.listRelatives(
                     rig_root, parent=True, fullPath=True
                 ) or []
-            if rig_root:
+            if rig_root and rig_root not in roots:
+                roots.append(rig_root)
                 evidence.append(
                     RKDetectionEvidence(
                         "advanced_skeleton_marker",
@@ -129,8 +131,16 @@ class RKAdvancedSkeletonRigAdapter(RKGenericMayaRigAdapter):
                         0.95,
                     )
                 )
-                return [rig_root], evidence
-        return [], evidence
+        # Markers at different depths of one character give nested roots;
+        # only roots that are separate characters count.
+        roots = [
+            root for root in roots
+            if not any(
+                root != other and root.startswith(other + "|")
+                for other in roots
+            )
+        ]
+        return roots, evidence
 
     def describe(self, character_root):
         character = super().describe(character_root)
@@ -562,16 +572,54 @@ class RKMGearRigAdapter(RKGenericMayaRigAdapter):
             RKAdvancedSkeletonRigAdapter._set_control_value(plug, value)
 
     def _rig_marker(self, character_root):
-        candidates = list(self._related_nodes([character_root]))
-        candidates.extend(cmds.ls("*.is_rig", objectsOnly=True) or [])
-        for node in dict.fromkeys(candidates):
-            if cmds.attributeQuery("is_rig", node=node, exists=True):
-                try:
-                    if bool(cmds.getAttr(node + ".is_rig")):
-                        return node
-                except RuntimeError:
-                    continue
-        return ""
+        """The is_rig node that owns the skeleton.
+
+        The skeleton's own ancestors come first. After a conversion the
+        skeleton is a copy under a container that also holds the rig, so
+        each ancestor's subtree is searched next. Only when the scene holds
+        a single rig is that one used; another character's rig never is.
+        """
+        def is_rig(node):
+            if not cmds.attributeQuery("is_rig", node=node, exists=True):
+                return False
+            try:
+                return bool(cmds.getAttr(node + ".is_rig"))
+            except RuntimeError:
+                return False
+
+        if not character_root or not cmds.objExists(character_root):
+            rigs = [
+                node for node in cmds.ls("*.is_rig", objectsOnly=True) or []
+                if is_rig(node)
+            ]
+            return rigs[0] if len(rigs) == 1 else ""
+        ancestors = []
+        parent = cmds.listRelatives(
+            character_root, parent=True, fullPath=True
+        ) or []
+        while parent:
+            ancestors.append(parent[0])
+            parent = cmds.listRelatives(
+                parent[0], parent=True, fullPath=True
+            ) or []
+        for node in [character_root] + ancestors:
+            if is_rig(node):
+                return node
+        for ancestor in ancestors:
+            rigs = [
+                node for node in cmds.listRelatives(
+                    ancestor, allDescendents=True, type="transform",
+                    fullPath=True,
+                ) or []
+                if is_rig(node)
+            ]
+            if rigs:
+                return rigs[0] if len(rigs) == 1 else ""
+        rigs = [
+            node for node in cmds.ls("*.is_rig", objectsOnly=True) or []
+            if is_rig(node)
+        ]
+        return rigs[0] if len(rigs) == 1 else ""
 
     def _control_sets(self, character_root):
         marker = self._rig_marker(character_root)

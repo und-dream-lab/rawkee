@@ -60,6 +60,21 @@ def vertices(mesh):
     return cmds.xform(mesh + ".vtx[*]", query=True, worldSpace=True, t=True)
 
 
+def skin_state(mesh):
+    """Influence short name -> weights per vertex, and the skinning method."""
+    cluster = cmds.ls(cmds.listHistory(mesh) or [], type="skinCluster")[0]
+    influences = cmds.skinCluster(cluster, query=True, influence=True)
+    count = cmds.polyEvaluate(mesh, vertex=True)
+    weights = {}
+    for vertex in range(count):
+        values = cmds.skinPercent(
+            cluster, "{}.vtx[{}]".format(mesh, vertex), query=True, value=True
+        )
+        for influence, value in zip(influences, values):
+            weights[(vertex, influence.rsplit("|", 1)[-1])] = value
+    return weights, cmds.getAttr(cluster + ".skinningMethod")
+
+
 def main():
     for export_type, configuration in (
         ("HAnimHumanoid", "RAWKEE"),
@@ -68,6 +83,9 @@ def main():
     ):
         label = "{} {}".format(export_type, configuration)
         root, mesh = build_rig()
+        cluster = cmds.ls(cmds.listHistory(mesh) or [], type="skinCluster")[0]
+        cmds.setAttr(cluster + ".skinningMethod", 1)
+        original_skin = skin_state(mesh)
         before = vertices(mesh)
         service = RKCharacterRigService()
         service.inspect([root])
@@ -138,6 +156,20 @@ def main():
                 "{}: the default export pose outlived the conversion".format(
                     label
                 )
+            )
+        # The meshes are bound to the source skeleton again, with the weights
+        # and settings they had.
+        restored_skin = skin_state(cmds.ls("body", long=True)[0])
+        if restored_skin[1] != original_skin[1]:
+            raise AssertionError(
+                "{}: the skinning method was not restored".format(label)
+            )
+        if set(restored_skin[0]) != set(original_skin[0]) or any(
+            abs(restored_skin[0][key] - original_skin[0][key]) > 1e-4
+            for key in original_skin[0]
+        ):
+            raise AssertionError(
+                "{}: the skin weights were not restored".format(label)
             )
     print("PRUNE_JOINTS_OK")
 

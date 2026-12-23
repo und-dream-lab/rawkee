@@ -377,6 +377,8 @@ class RKMGearSkelToHAnim(aom.MPxCommand):
         cmds.addAttr(actualName, longName='levelOfArticulation', shortName='LOA', attributeType='long', keyable=False, defaultValue=0, minValue=-1, maxValue=5)
         cmds.addAttr(actualName, longName="skeletalConfiguration", dataType="string")
         cmds.setAttr(actualName + '.skeletalConfiguration', skeletalConfiguration, type="string")
+        cmds.addAttr(actualName, longName="hanimName", dataType="string")
+        cmds.setAttr(actualName + '.hanimName', actualName.rsplit("|", 1)[-1], type="string")
         try:
             stk.put(actualName, "x3dHAnimHumanoid.png")
         except Exception as e:

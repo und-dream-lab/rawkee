@@ -267,10 +267,22 @@ class RKRigDetectionReport:
 class RKRigAdapterRegistry:
     """Runs adapters in priority order and resolves ambiguous detections."""
 
+    # Evidence that comes from the vendor's own metadata or markers, not from
+    # bone or node names that other rigs can share.
     _EXPLICIT_VENDOR_EVIDENCE = frozenset((
         "advanced_skeleton_marker",
         "mgear_is_rig",
+        "cloudrig_metadata",
+        "blenrig_markers",
+        "human_generator_metadata",
+        "cc_iclone_metadata",
     ))
+
+    def _has_explicit_evidence(self, detection):
+        return any(
+            evidence.code in self._EXPLICIT_VENDOR_EVIDENCE
+            for evidence in detection.evidence
+        )
 
     def __init__(self, adapters=()):
         self._adapters = []
@@ -291,9 +303,13 @@ class RKRigAdapterRegistry:
             detection = adapter.detect(selected_nodes)
             if detection.status != RKDetectionStatus.UNSUPPORTED:
                 candidates.append(detection)
+        # A match on vendor metadata outranks a match on shared bone names
+        # at the same confidence (CloudRig and Rigify both use DEF- bones).
         candidates = tuple(sorted(
             candidates,
-            key=lambda candidate: candidate.confidence,
+            key=lambda candidate: (
+                self._has_explicit_evidence(candidate), candidate.confidence
+            ),
             reverse=True,
         ))
         if not candidates:
@@ -306,10 +322,7 @@ class RKRigAdapterRegistry:
             return RKRigDetectionReport(selected, ())
 
         winner = candidates[0]
-        has_explicit_vendor_evidence = any(
-            evidence.code in self._EXPLICIT_VENDOR_EVIDENCE
-            for evidence in winner.evidence
-        )
+        has_explicit_vendor_evidence = self._has_explicit_evidence(winner)
         close_candidates = [
             candidate for candidate in candidates[1:]
             if candidate.system != winner.system

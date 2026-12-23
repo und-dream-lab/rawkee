@@ -127,12 +127,22 @@ def project_gltf(character: RKCharacterRig) -> RKGLTFProjection:
     skin_indices = {}
     skins = []
     for skin in character.skins:
-        joints = [
-            node_indices[joint.native_name]
+        # The exporter writes JOINTS_0 indices and inverse bind matrices in
+        # skin.joints order, so the projected skin keeps that order.
+        node_by_key = {
+            _node_key(joint.native_name): node_indices[joint.native_name]
             for joint in character.joints
-            if _node_key(joint.native_name)
-            in {_node_key(value) for value in skin.joints}
+        }
+        missing = [
+            value for value in skin.joints
+            if _node_key(value) not in node_by_key
         ]
+        if missing:
+            raise ValueError(
+                "glTF skin '{}' has influences that are not projected "
+                "joints: {}".format(skin.skin_cluster, ", ".join(missing[:5]))
+            )
+        joints = [node_by_key[_node_key(value)] for value in skin.joints]
         if not joints:
             raise ValueError(
                 "glTF skin '{}' has no projected joints.".format(
@@ -215,6 +225,12 @@ def _add_vec3_accessor(points, buffers, buffer_views, accessors):
         "componentType": 5126,
         "count": len(points),
         "type": "VEC3",
+        # glTF requires bounds on every POSITION accessor, morph targets
+        # included.
+        "min": [min(point[axis] for point in points) for axis in range(3)]
+        if points else [0.0, 0.0, 0.0],
+        "max": [max(point[axis] for point in points) for axis in range(3)]
+        if points else [0.0, 0.0, 0.0],
     })
     return accessor
 

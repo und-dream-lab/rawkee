@@ -1,5 +1,6 @@
 """Project normalized character rigs into HAnim and CGESkin X3D nodes."""
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -132,7 +133,9 @@ def project_character(character: RKCharacterRig) -> RKCharacterProjection:
             ),
             name=site.semantic_name,
             translation=site.translation,
-            rotation=site.rotation,
+            # The adapters keep axis-angle angles in degrees; X3D wants
+            # radians.
+            rotation=_rotation_in_radians(site.rotation),
             scale=site.scale,
             children=[],
         )
@@ -230,6 +233,11 @@ def _project_cge_skin(character, skin, index):
         shapes=[],
         inverseBindMatrices=[],
     )
+
+
+def _rotation_in_radians(rotation):
+    x, y, z, angle = rotation
+    return (x, y, z, math.radians(angle))
 
 
 def _short_name(name):

@@ -355,6 +355,35 @@ class RKRigAdapterContractTests(unittest.TestCase):
         self.assertEqual(RKRigSystem.MGEAR, report.selected.system)
         self.assertEqual(2, len(report.candidates))
 
+    def test_registry_prefers_vendor_metadata_over_shared_bone_names(self):
+        class NamedAdapter(GenericAdapter):
+            def __init__(self, system, evidence_code):
+                self.system = system
+                self.evidence_code = evidence_code
+
+            def detect(self, selected_nodes):
+                return RKRigDetection(
+                    system=self.system,
+                    status=RKDetectionStatus.DETECTED,
+                    confidence=0.96,
+                    character_roots=("charRoot",),
+                    evidence=(
+                        RKDetectionEvidence(
+                            self.evidence_code, "evidence", 0.96
+                        ),
+                    ),
+                )
+
+        # Rigify is listed first, so the tie alone would pick it and call
+        # the match ambiguous.
+        registry = RKRigAdapterRegistry((
+            NamedAdapter(RKRigSystem.RIGIFY, "rigify_def_bones"),
+            NamedAdapter(RKRigSystem.CLOUDRIG, "cloudrig_metadata"),
+        ))
+        report = registry.detect(["selected"])
+        self.assertFalse(report.is_ambiguous)
+        self.assertEqual(RKRigSystem.CLOUDRIG, report.selected.system)
+
     def test_registry_selects_single_clear_winner(self):
         generic = GenericAdapter()
         registry = RKRigAdapterRegistry((generic,))

@@ -60,14 +60,25 @@ class RKGLTFImporter:
         }
 
     def _create_joint_nodes(self, document):
+        parents = {}
+        for parent_index, node in enumerate(document["nodes"]):
+            for child_index in node.get("children", ()):
+                parents[child_index] = parent_index
+        # Skin influences, plus the ancestors that connect them to the
+        # root, which need not be influences themselves.
         joint_indices = set()
         for skin in document.get("skins", ()):
-            joint_indices.update(skin["joints"])
+            for index in skin["joints"]:
+                while index is not None and index not in joint_indices:
+                    joint_indices.add(index)
+                    index = parents.get(index)
         node_names = {}
         for index in sorted(joint_indices):
             name = self._unique_name(document["nodes"][index].get(
                 "name", "joint_{}".format(index)
             ))
+            # A joint made with something selected is parented under it.
+            cmds.select(clear=True)
             node_names[index] = cmds.joint(name=name)
         for parent_index, node in enumerate(document["nodes"]):
             if parent_index not in node_names:
@@ -83,14 +94,17 @@ class RKGLTFImporter:
             return
         if len(matrices) != len(joint_nodes):
             raise ValueError("Inverse bind matrix count does not match joints.")
-        world_matrices = []
-        for index, inverse in enumerate(matrices):
-            matrix = aom.MMatrix([
-                inverse[0], inverse[4], inverse[8], inverse[12],
-                inverse[1], inverse[5], inverse[9], inverse[13],
-                inverse[2], inverse[6], inverse[10], inverse[14],
-                inverse[3], inverse[7], inverse[11], inverse[15],
-            ]).inverse()
+        # Parents are placed before their children; moving a parent later
+        # would move the children placed already.
+        order = sorted(
+            range(len(joint_nodes)),
+            key=lambda index: cmds.ls(
+                joint_nodes[index], long=True
+            )[0].count("|"),
+        )
+        for index in order:
+            # A glTF column-major matrix is Maya's row-major layout.
+            matrix = aom.MMatrix(list(matrices[index])).inverse()
             cmds.xform(
                 joint_nodes[index],
                 matrix=[
@@ -100,7 +114,6 @@ class RKGLTFImporter:
                 ],
                 worldSpace=True,
             )
-            world_matrices.append(matrix)
 
     def _create_mesh(self, document, buffers, node):
         mesh = document["meshes"][node["mesh"]]
@@ -146,24 +159,25 @@ class RKGLTFImporter:
             document, buffers,
             primitive["attributes"]["WEIGHTS_0"],
         )
+        geometry = cmds.skinCluster(cluster, query=True, geometry=True)[0]
         for vertex, (joint_tuple, weight_tuple) in enumerate(zip(
             joints, weights
         )):
-            values = [
-                (joint_nodes[joint], float(weight))
-                for joint, weight in zip(joint_tuple, weight_tuple)
-                if weight > 0.0
-            ]
-            if values:
+            imported = {}
+            for joint, weight in zip(joint_tuple, weight_tuple):
+                if weight > 0.0:
+                    imported[joint] = imported.get(joint, 0.0) + float(weight)
+            if imported:
+                # The new cluster has weights of its own; every influence
+                # not in the file is set to zero so the file's weights win.
                 cmds.skinPercent(
                     cluster,
-                    "{}.vtx[{}]".format(
-                        cmds.skinCluster(
-                            cluster, query=True, geometry=True
-                        )[0],
-                        vertex,
-                    ),
-                    transformValue=values,
+                    "{}.vtx[{}]".format(geometry, vertex),
+                    transformValue=[
+                        (joint_nodes[index], imported.get(index, 0.0))
+                        for index in range(len(joint_nodes))
+                    ],
+                    normalize=False,
                 )
 
     def _create_morph_targets(

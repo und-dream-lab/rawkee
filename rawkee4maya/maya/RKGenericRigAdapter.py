@@ -526,10 +526,13 @@ class RKGenericMayaRigAdapter(RKRigAdapter):
             for blendshape in cmds.ls(history, type="blendShape") or []:
                 if blendshape not in blendshape_nodes:
                     blendshape_nodes.append(blendshape)
+                geometry_index = self._blendshape_geometry_index(
+                    blendshape, mesh
+                )
                 for index, target in self._blendshape_targets(blendshape):
                     semantic = target
                     source_nodes = self._blendshape_source_nodes(
-                        blendshape, index
+                        blendshape, index, geometry_index
                     )
                     is_internal = self._is_internal_morph_curve(source_nodes)
                     if is_internal:
@@ -708,11 +711,28 @@ class RKGenericMayaRigAdapter(RKRigAdapter):
         return False
 
     @staticmethod
-    def _blendshape_source_nodes(blendshape, index):
+    def _blendshape_geometry_index(blendshape, mesh):
+        """Index of the mesh among the blendShape's geometry, which is the
+        first index of its inputTarget plugs; the weight index is the
+        second."""
+        geometry = cmds.blendShape(
+            blendshape, query=True, geometry=True
+        ) or []
+        indices = cmds.blendShape(
+            blendshape, query=True, geometryIndices=True
+        ) or []
+        short = mesh.rsplit("|", 1)[-1]
+        for name, index in zip(geometry, indices):
+            if name.rsplit("|", 1)[-1] == short:
+                return int(index)
+        return int(indices[0]) if indices else 0
+
+    @staticmethod
+    def _blendshape_source_nodes(blendshape, index, geometry_index=0):
         plug = (
             "{}.inputTarget[{}].inputTargetGroup[{}]"
             ".inputTargetItem[6000].inputGeomTarget"
-        ).format(blendshape, index, index)
+        ).format(blendshape, geometry_index, index)
         connections = cmds.listConnections(
             plug, source=True, destination=False, shapes=True
         ) or []

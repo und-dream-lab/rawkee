@@ -220,6 +220,7 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
         self.genericSkeletonPanel = None
         self.artPanel = None
         self.animationPanel = None 
+        self.hanimPosePanel = None
         self.testPanel = None
         self.unifiedRigPanel = None
         self.rigService = RKCharacterRigService()
@@ -234,6 +235,7 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
         self.genericPath   = self.uiPaths + "RKCharacterEditorGenericSkeletonPanel.ui"
         self.artPath       = self.uiPaths + "RKCharacterEditor_aRT_Panel.ui"
         self.animationPath = self.uiPaths + "RKCharacterEditorAnimationPanel.ui"
+        self.hanimPosePath = self.uiPaths + "RKHAnimPosePanel.ui"
         self.testPath      = self.uiPaths + "RKQSSTestPanel.ui"
         
         self.haNameText = "Eric"
@@ -513,6 +515,13 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
             animGUIFile.open(QtCore.QFile.ReadOnly)
             self.animationPanel = loader.load(animGUIFile)
         self.tab_widget.addTab(self.animationPanel, "Character Animation Setup for X3D Export")
+
+        # Custom Poses
+        if not self.hanimPosePanel:
+            hanimPoseGUIFile = QtCore.QFile(self.hanimPosePath)
+            hanimPoseGUIFile.open(QtCore.QFile.ReadOnly)
+            self.hanimPosePanel = loader.load(hanimPoseGUIFile)
+        self.tab_widget.addTab(self.hanimPosePanel, "Custom Poses")
 
         self.unifiedRigPanel = QtWidgets.QWidget()
         unified_layout = QtWidgets.QVBoxLayout(self.unifiedRigPanel)
@@ -1607,6 +1616,8 @@ class RKCharacterEditor(MayaQWidgetDockableMixin, QWidget):
             cmds.select(mayaNodeName)
             cmds.addAttr(longName='x3dGroupType', dataType='string', keyable=False)
             cmds.setAttr(mayaNodeName + '.x3dGroupType', "HAnimHumanoid", type='string', lock=True)
+            cmds.addAttr(longName='hanimName', dataType='string')
+            cmds.setAttr(mayaNodeName + '.hanimName', mayaNodeName.rsplit("|", 1)[-1], type='string')
 
             cmds.addAttr(longName='levelOfArticulation', shortName='LOA', attributeType='long', keyable=False, defaultValue=-1, minValue=-1, maxValue=4)
             cmds.setAttr(mayaNodeName + '.LOA', 0)

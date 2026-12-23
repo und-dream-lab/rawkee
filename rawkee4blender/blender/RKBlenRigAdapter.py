@@ -91,6 +91,9 @@ class RKBlenRigAdapter(RKGenericBlenderRigAdapter):
         )
         return deform or super()._deform_bones(armature)
 
+    def _pose_capture_bones(self, armature):
+        return self._pose_controls(armature)
+
     @staticmethod
     def _pose_controls(armature):
         return tuple(

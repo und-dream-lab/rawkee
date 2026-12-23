@@ -167,6 +167,15 @@ def infer_hanim_joint(
         return label_result
 
     short_name = native_name.rsplit("|", 1)[-1]
+    if rig_system == "mixamo":
+        # Mixamo names carry meaning in their digits and side prefixes
+        # (Spine1, LeftShoulder), so they are matched before the generic
+        # cleanup below removes them.
+        original = re.sub(r"[^a-z0-9]", "", short_name.split(":")[-1].lower())
+        original = re.sub(r"^mixamorig", "", original)
+        mixamo_semantic = _MIXAMO_ALIASES.get(original, "")
+        if mixamo_semantic:
+            return mixamo_semantic, 0.92, "mixamo name convention"
     clean = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", short_name)
     clean = clean.lower().replace("-", "_")
     normalized = re.sub(r"_?\d+$", "", clean)

@@ -245,6 +245,8 @@ class RKSceneLoaderJSON():
             cmds.select(mayaNodeName)
             cmds.addAttr(longName='x3dGroupType', dataType='string', keyable=False)
             cmds.setAttr(mayaNodeName + '.x3dGroupType', "HAnimHumanoid", type='string', lock=True)
+            cmds.addAttr(longName='hanimName', dataType='string')
+            cmds.setAttr(mayaNodeName + '.hanimName', mayaNodeName.rsplit("|", 1)[-1], type='string')
 
             # Adds X3D fields as custom Maya attributes to this transform, which are later used
             # by RawKee for X3D export.

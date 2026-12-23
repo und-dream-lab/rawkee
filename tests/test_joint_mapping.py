@@ -96,6 +96,23 @@ class JointMappingTests(unittest.TestCase):
                 self.assertGreaterEqual(confidence, 0.9)
                 self.assertIn("mgear", evidence)
 
+    def test_mixamo_names_keep_their_digits_and_sides(self):
+        cases = {
+            "mixamorig:Spine": "vl5",
+            "mixamorig:Spine1": "vt10",
+            "mixamorig:Spine2": "vt1",
+            "mixamorig:LeftShoulder": "l_acromioclavicular",
+            "mixamorig:RightShoulder": "r_acromioclavicular",
+            "mixamorig:LeftToeBase": "l_metatarsophalangeal",
+        }
+        for native_name, expected in cases.items():
+            with self.subTest(native_name=native_name):
+                semantic, confidence, evidence = infer_hanim_joint(
+                    native_name, rig_system="mixamo"
+                )
+                self.assertEqual(expected, semantic)
+                self.assertIn("mixamo", evidence)
+
 
 if __name__ == "__main__":
     unittest.main()
